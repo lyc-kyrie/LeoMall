@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """context_policy
 
-Context 工程策略：把 2.0 内置的上下文压缩配置成跨境购物场景的口径
+Context 工程策略：把 2.0 内置的上下文压缩配置成购物场景的口径
 （即上下文缓存策略要解决的问题——长对话不爆 token 且关键事实不丢）。
 
 压缩触发：上下文占用达 context_size * trigger_ratio 时，Agent 自动把早期消息
