@@ -29,6 +29,10 @@ public interface SeckillCouponMapper {
             + "FROM leomall_seckill_coupon ORDER BY begin_time DESC")
     List<LeomallSeckillCoupon> selectAll();
 
+    /** 全部秒杀券ID：普通领券入口据此排除秒杀券，避免绕过秒杀通道直接领取 */
+    @Select("SELECT coupon_id FROM leomall_seckill_coupon")
+    List<Integer> selectAllCouponIds();
+
     @Update("UPDATE leomall_seckill_coupon SET stock = #{stock}, begin_time = #{beginTime}, "
             + "end_time = #{endTime}, update_time = NOW() WHERE coupon_id = #{couponId}")
     int updateByCouponId(LeomallSeckillCoupon record);

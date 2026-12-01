@@ -21,6 +21,8 @@ public class LeomallCouponService {
     private LeomallCouponMapper couponMapper;
     @Resource
     private LeomallCouponUserMapper couponUserMapper;
+    @Resource
+    private LeomallSeckillCouponService seckillCouponService;
 
     private Column[] result = new Column[]{Column.id, Column.name, Column.desc, Column.tag,
                                             Column.days, Column.startTime, Column.endTime,
@@ -51,6 +53,11 @@ public class LeomallCouponService {
      */
     public List<LeomallCoupon> queryList(LeomallCouponExample.Criteria criteria, int offset, int limit, String sort, String order) {
         criteria.andTypeEqualTo(CouponConstant.TYPE_COMMON).andStatusEqualTo(CouponConstant.STATUS_NORMAL).andDeletedEqualTo(false);
+        // 秒杀券只能走秒杀通道，普通领券列表/首页券区一律排除，避免绕过限量与限流
+        List<Integer> seckillIds = seckillCouponService.allCouponIds();
+        if (seckillIds != null && !seckillIds.isEmpty()) {
+            criteria.andIdNotIn(seckillIds);
+        }
         criteria.example().setOrderByClause(sort + " " + order);
         PageHelper.startPage(offset, limit);
         return couponMapper.selectByExampleSelective(criteria.example(), result);

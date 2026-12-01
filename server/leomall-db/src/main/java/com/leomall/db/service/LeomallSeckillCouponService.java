@@ -27,6 +27,11 @@ public class LeomallSeckillCouponService {
         return seckillCouponMapper.selectAll();
     }
 
+    /** 全部秒杀券ID，供普通领券列表排除秒杀券 */
+    public List<Integer> allCouponIds() {
+        return seckillCouponMapper.selectAllCouponIds();
+    }
+
     public int update(LeomallSeckillCoupon record) {
         return seckillCouponMapper.updateByCouponId(record);
     }

@@ -83,7 +83,9 @@ public class SeckillService {
 
     private Map<String, Object> buildItem(LeomallSeckillCoupon activity) {
         LeomallCoupon coupon = couponService.findById(activity.getCouponId());
-        if (coupon == null || !CouponConstant.STATUS_NORMAL.equals(coupon.getStatus())) {
+        // status 之外再排除逻辑删除的券，否则下架活动仍会出现在秒杀列表
+        if (coupon == null || !CouponConstant.STATUS_NORMAL.equals(coupon.getStatus())
+                || Boolean.TRUE.equals(coupon.getDeleted())) {
             return null;
         }
         LocalDateTime now = LocalDateTime.now();

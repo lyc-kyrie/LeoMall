@@ -46,6 +46,8 @@ public class WxCouponController {
     @Autowired
     private CouponVerifyService couponVerifyService;
     @Autowired
+    private LeomallSeckillCouponService seckillCouponService;
+    @Autowired
     private CouponClaimLock couponClaimLock;
     @Autowired
     private TransactionTemplate transactionTemplate;
@@ -193,6 +195,11 @@ public class WxCouponController {
         LeomallCoupon coupon = couponService.findById(couponId);
         if(coupon == null){
             return ResponseUtil.badArgumentValue();
+        }
+
+        // 秒杀券必须走 /seckill/claim，禁止在普通领券接口直接领取
+        if (seckillCouponService.findByCouponId(couponId) != null) {
+            return ResponseUtil.fail(WxResponseCode.COUPON_RECEIVE_FAIL, "该券为秒杀券，请到秒杀页抢购");
         }
 
         // P1-3 / 阶段1：「用户+券」分布式锁（Redis 启用后跨实例），

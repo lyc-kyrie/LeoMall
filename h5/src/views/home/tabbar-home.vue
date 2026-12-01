@@ -45,6 +45,22 @@
         </div>
         <div class="ticket_btn">领取</div>
       </div>
+
+      <!-- 秒杀券：限量，只能走秒杀页抢购，点击直接跳转会抢，不在此处直领 -->
+      <div class="ticket ticket--seckill"
+           v-if="seckillCoupon"
+           @click="$router.push('/items/seckill')">
+        <div class="ticket_amount"><span class="cur">¥</span>{{seckillCoupon.discount}}</div>
+        <div class="ticket_body">
+          <div class="ticket_name">
+            {{seckillCoupon.name}}
+            <span class="ticket_badge">限量</span>
+          </div>
+          <div class="ticket_desc">{{seckillCoupon.desc}} · 限量 {{seckillCoupon.stock}} 张</div>
+          <div class="ticket_desc">{{ seckillStatusText }}</div>
+        </div>
+        <div class="ticket_btn ticket_btn--seckill">去抢购</div>
+      </div>
     </div>
 
     <div class="sec_head" v-if="shopInfos.grouponList && shopInfos.grouponList.length">
@@ -136,7 +152,7 @@
 </template>
 
 <script>
-import { getHome, goodsCategory, couponReceive } from '@/api/api';
+import { getHome, goodsCategory, couponReceive, seckillList } from '@/api/api';
 import scrollFixed from '@/mixin/scroll-fixed';
 import _ from 'lodash';
 
@@ -149,8 +165,18 @@ export default {
   data() {
     return {
       shopInfos: [],
-      isLoading: false
+      isLoading: false,
+      seckillCoupon: null
     };
+  },
+
+  computed: {
+    seckillStatusText() {
+      if (!this.seckillCoupon) return '';
+      if (this.seckillCoupon.status === 'NOT_START') return '未开始 · 敬请期待';
+      if (this.seckillCoupon.status === 'ENDED') return '本场已结束';
+      return '正在抢购中';
+    }
   },
 
   created() {
@@ -184,6 +210,14 @@ export default {
     initViews() {
       getHome().then(res => {
         this.shopInfos = res.data.data;
+      });
+      // 秒杀券独立展示：后端普通券列表已排除秒杀券，这里取首场活动补一张「去抢购」券
+      seckillList().then(res => {
+        const list = (res.data.data && res.data.data.list) || [];
+        this.seckillCoupon = list.find(item => item.status !== 'ENDED') || null;
+      }).catch(() => {
+        // 秒杀未开启时接口返回业务错误，首页不展示秒杀券即可
+        this.seckillCoupon = null;
       });
     }
   },
@@ -345,6 +379,22 @@ export default {
     background: var(--brand);
     color: #fff;
     font-size: 12px;
+  }
+
+  &.ticket--seckill {
+    .ticket_badge {
+      margin-left: 4px;
+      padding: 0 5px;
+      border-radius: var(--radius-pill);
+      background: rgba(255, 92, 61, 0.12);
+      color: #ff5c3d;
+      font-size: 10px;
+      font-weight: 500;
+      vertical-align: 1px;
+    }
+    .ticket_btn--seckill {
+      background: linear-gradient(135deg, #ff7a45, #ff4d2e);
+    }
   }
 }
 
