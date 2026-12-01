@@ -66,10 +66,11 @@ $env:LEOMALL_AGENT_INTERNAL_TOKEN = "<与 agent/.env 中 INTERNAL_API_TOKEN 一�
 ```
 
 ```bash
-cd server
-mvn clean package -DskipTests
-java -jar leomall-all/target/leomall-all-0.1.0-exec.jar --server.port=8080
+mvn -f server/pom.xml clean package -DskipTests
+java -jar server/leomall-all/target/leomall-all-0.1.0-exec.jar --server.port=8080
 ```
+
+**启动工作目录统一为项目根目录**：日志写入根目录 `logs/`，本地上传写入根目录 `storage/`。不要 `cd server` 后启动，否则会在 `server/` 下生成第二套运行目录。
 
 需 **JDK 17+**（阶段2B 起编译目标 17，Boot 3.x 最低要求）；若环境变量存在 `SERVER__PORT`，启动前先 `unset SERVER__PORT`。
 

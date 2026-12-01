@@ -16,7 +16,7 @@
 ### IntelliJ IDEA ###
 /.idea/
 /private/
-/storage/
+storage/
 /leomall.iml
 .checkstyle
 .idea
@@ -33,7 +33,7 @@ target/
 *.tar.gz
 
 ### logs ####
-/logs/
+logs/
 *.log
 
 ### temp ignore ###

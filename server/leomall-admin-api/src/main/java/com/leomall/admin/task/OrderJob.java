@@ -1,4 +1,4 @@
-package com.leomall.admin.job;
+package com.leomall.admin.task;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;

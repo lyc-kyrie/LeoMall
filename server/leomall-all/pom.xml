@@ -5,7 +5,7 @@
     <packaging>jar</packaging>
 
     <parent>
-        <groupId>org.leomall</groupId>
+        <groupId>com.leomall</groupId>
         <artifactId>leomall</artifactId>
         <version>0.1.0</version>
     </parent>
@@ -13,22 +13,22 @@
     <dependencies>
 
         <dependency>
-            <groupId>org.leomall</groupId>
+            <groupId>com.leomall</groupId>
             <artifactId>leomall-core</artifactId>
         </dependency>
 
         <dependency>
-            <groupId>org.leomall</groupId>
+            <groupId>com.leomall</groupId>
             <artifactId>leomall-db</artifactId>
         </dependency>
 
         <dependency>
-            <groupId>org.leomall</groupId>
+            <groupId>com.leomall</groupId>
             <artifactId>leomall-wx-api</artifactId>
         </dependency>
 
         <dependency>
-            <groupId>org.leomall</groupId>
+            <groupId>com.leomall</groupId>
             <artifactId>leomall-admin-api</artifactId>
         </dependency>
 
