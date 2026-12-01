@@ -171,4 +171,21 @@ public class JacksonUtil {
         }
         return null;
     }
+
+    /**
+     * 整串 JSON 反序列化为对象（秒杀消息等场景）。
+     * 解析失败返回 null，由调用方决定丢弃/重试策略。
+     */
+    public static <T> T toBean(String json, Class<T> clazz) {
+        if (json == null) {
+            return null;
+        }
+        ObjectMapper mapper = new ObjectMapper();
+        try {
+            return mapper.readValue(json, clazz);
+        } catch (IOException e) {
+            logger.error("JSON 反序列化失败", e);
+        }
+        return null;
+    }
 }

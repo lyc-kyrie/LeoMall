@@ -11,12 +11,54 @@ spring:
       password: ${LEOMALL_REDIS_PASSWORD:}
       database: ${LEOMALL_REDIS_DB:0}
       timeout: 2000ms
+  # 优惠券秒杀：Kafka 连接与可靠性配置（仅 leomall.seckill.enabled=true 时实际使用）。
+  # 生产端幂等发送 + acks=all + 失败重试；消费端关闭自动提交，改用手动 ACK。
+  kafka:
+    bootstrap-servers: ${LEOMALL_KAFKA_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      retries: 3
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 30000
+        request.timeout.ms: 10000
+    consumer:
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      properties:
+        max.poll.records: 50
+    listener:
+      ack-mode: manual_immediate
+      missing-topics-fatal: false
 
 leomall:
   # 阶段1：共享状态开关。false（默认）= 单实例内存实现，本机开发无需 Redis；
   # true = 验证码/登录锁定/下单去重/领券锁/聊天限流/管理端会话全部走 Redis，支持多实例。
   redis:
     enabled: ${LEOMALL_REDIS_ENABLED:false}
+
+  # 优惠券秒杀（docs/SECKILL-INTEGRATION-PLAN.md）。
+  # enabled=false（默认）时秒杀链路全部不装配，现有领券/下单路径零影响；
+  # enabled=true 前置要求 leomall.redis.enabled=true 且 Kafka 可达。
+  seckill:
+    enabled: ${LEOMALL_SECKILL_ENABLED:false}
+    rate-limit:
+      ip-limit: ${LEOMALL_SECKILL_IP_LIMIT:50}      # 单IP每窗口最大秒杀请求数（压测时临时调大）
+      user-limit: ${LEOMALL_SECKILL_USER_LIMIT:5}   # 单用户每窗口最大秒杀请求数
+      window-seconds: 1                             # 限流窗口(秒)
+    claim-timeout-seconds: 300                      # Redis已扣减但领券记录未创建的判定超时(秒)
+  reconcile:
+    enabled: ${LEOMALL_RECONCILE_ENABLED:true}
+    fixed-delay: 30000        # 对账任务间隔(毫秒)
+    max-retry: 3              # 单笔异常最大重投次数
+    backoff-base-seconds: 5   # 指数退避基数(秒)
+  alert:
+    enabled: true             # [ALERT] 结构化告警日志
 
   # P1-1：跨域来源白名单（逗号分隔），默认空 = 不开放任何跨域来源。
   # 前端开发走 devServer 同源代理、生产走 nginx 同源，通常无需配置。
