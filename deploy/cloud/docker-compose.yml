@@ -7,6 +7,9 @@
 # 队列削峰（Agent 意图入队 + worker 消费，需同时启用 cache）：
 #   docker compose --profile cache --profile queue up -d --build
 #   并在 .env 设 QUEUE_ENABLED=1
+# 优惠券秒杀（Redis 预扣 + Kafka 异步落库 + 对账补偿，需同时启用 cache）：
+#   docker compose --profile cache --profile seckill up -d --build
+#   并在 .env 设 LEOMALL_REDIS_ENABLED=true、LEOMALL_SECKILL_ENABLED=true
 #
 # 端口暴露原则：只有 nginx 的 80 对外；MySQL/后端/Agent/Redis 全部走内部网络。
 services:
@@ -58,6 +61,11 @@ services:
       LEOMALL_REDIS_PORT: ${LEOMALL_REDIS_PORT:-6379}
       LEOMALL_REDIS_PASSWORD: ${LEOMALL_REDIS_PASSWORD:-}
       LEOMALL_REDIS_DB: ${LEOMALL_REDIS_DB:-0}
+      # 优惠券秒杀：启用 --profile cache --profile seckill 时在 .env 设
+      # LEOMALL_REDIS_ENABLED=true、LEOMALL_SECKILL_ENABLED=true；
+      # false（默认）= 秒杀链路不装配，现有领券/下单路径零影响。
+      LEOMALL_SECKILL_ENABLED: ${LEOMALL_SECKILL_ENABLED:-false}
+      LEOMALL_KAFKA_SERVERS: ${LEOMALL_KAFKA_SERVERS:-kafka:9092}
     # 命令行参数优先级最高：Agent 地址指向容器网络；商品图片地址指向公网入口
     command:
       - --leomall.agent.base-url=http://agent:8000
@@ -141,6 +149,33 @@ services:
     mem_limit: 256m
     restart: unless-stopped
 
+  # 可选：docker compose --profile cache --profile seckill up -d --build
+  # 优惠券秒杀消息队列（KRaft 单节点，免 ZooKeeper）。
+  # 单节点副本因子 1 仅供学习/演示；生产多 Broker 应改 3 副本 + min.insync.replicas=2。
+  kafka:
+    image: bitnami/kafka:3.7
+    container_name: leomall-kafka
+    profiles: ["seckill"]
+    environment:
+      KAFKA_CFG_NODE_ID: "0"
+      KAFKA_CFG_PROCESS_ROLES: controller,broker
+      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 0@kafka:9093
+      KAFKA_CFG_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "true"
+      ALLOW_PLAINTEXT_LISTENER: "yes"
+    volumes:
+      - kafka-data:/bitnami/kafka
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+    mem_limit: 1g
+    restart: unless-stopped
+
   # 阶段1：Agent 意图消费进程（同镜像不同命令）。
   # 启用：docker compose --profile cache --profile queue up -d --build，
   # 并在 .env 设 REDIS_URL=redis://redis:6379/0、QUEUE_ENABLED=1。
@@ -173,3 +208,4 @@ services:
 volumes:
   agent-data:
   redis-data:
+  kafka-data:

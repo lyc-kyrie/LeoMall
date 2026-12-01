@@ -40,4 +40,12 @@ public class WxResponseCode {
     public static final int AFTERSALE_INVALID_AMOUNT = 751;
     public static final int AFTERSALE_INVALID_STATUS = 752;
 
+    // 优惠券秒杀（76x）
+    public static final int SECKILL_NOT_START = 760;
+    public static final int SECKILL_ENDED = 761;
+    public static final int SECKILL_NO_STOCK = 762;
+    public static final int SECKILL_EXCEED_LIMIT = 763;
+    public static final int SECKILL_UNAVAILABLE = 764;
+    public static final int SECKILL_RATE_LIMITED = 765;
+
 }

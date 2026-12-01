@@ -277,6 +277,7 @@ CREATE TABLE `leomall_coupon_user` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `user_id` int(11) NOT NULL COMMENT '用户ID',
   `coupon_id` int(11) NOT NULL COMMENT '优惠券ID',
+  `claim_id` bigint DEFAULT NULL COMMENT '秒杀领取凭据号（业务幂等键）',
   `status` smallint(6) DEFAULT '0' COMMENT '使用状态, 如果是0则未使用；如果是1则已使用；如果是2则已过期；如果是3则已经下架；',
   `used_time` datetime DEFAULT NULL COMMENT '使用时间',
   `start_time` datetime DEFAULT NULL COMMENT '有效期开始时间',
@@ -285,7 +286,8 @@ CREATE TABLE `leomall_coupon_user` (
   `add_time` datetime DEFAULT NULL COMMENT '创建时间',
   `update_time` datetime DEFAULT NULL COMMENT '更新时间',
   `deleted` tinyint(1) DEFAULT '0' COMMENT '逻辑删除',
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_claim_id` (`claim_id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COMMENT='优惠券用户使用表';
 /*!40101 SET character_set_client = @saved_cs_client */;
 
@@ -895,3 +897,38 @@ CREATE TABLE `leomall_agent_recommendation` (
   KEY `agent_rec_session` (`session_id`),
   KEY `agent_rec_goods` (`goods_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能导购推荐记录表';
+
+--
+-- Table structure for table `leomall_seckill_coupon`（优惠券秒杀改造）
+--
+
+CREATE TABLE `leomall_seckill_coupon` (
+  `coupon_id` int(11) NOT NULL COMMENT '关联 leomall_coupon.id',
+  `stock` int(11) NOT NULL COMMENT '活动库存（必须>0）',
+  `begin_time` datetime NOT NULL COMMENT '抢购开始时间',
+  `end_time` datetime NOT NULL COMMENT '抢购结束时间',
+  `add_time` datetime DEFAULT NULL COMMENT '创建时间',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`coupon_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='优惠券秒杀活动表';
+
+--
+-- Table structure for table `leomall_reconciliation_log`（优惠券秒杀改造）
+--
+
+CREATE TABLE `leomall_reconciliation_log` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `coupon_id` int(11) NOT NULL COMMENT '优惠券ID',
+  `claim_id` bigint NOT NULL COMMENT '领取凭据号',
+  `user_id` int(11) NOT NULL COMMENT '用户ID',
+  `redis_state` varchar(31) DEFAULT NULL COMMENT 'DEDUCTED/CONFIRMED/ROLLED_BACK/MISSING',
+  `db_state` varchar(31) DEFAULT NULL COMMENT 'EXISTS/MISSING',
+  `diff_type` varchar(31) NOT NULL COMMENT 'MATCHED/REDIS_ONLY/DB_ONLY',
+  `action` varchar(31) NOT NULL COMMENT 'NONE/REDRIVE/ROLLBACK',
+  `retry_count` int NOT NULL DEFAULT '0' COMMENT '重投次数',
+  `detail` varchar(511) DEFAULT NULL COMMENT '明细',
+  `add_time` datetime DEFAULT NULL COMMENT '创建时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_coupon_claim` (`coupon_id`,`claim_id`),
+  KEY `idx_diff_type` (`diff_type`,`add_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='秒杀对账日志表';
