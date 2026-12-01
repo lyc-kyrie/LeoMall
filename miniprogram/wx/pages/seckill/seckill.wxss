@@ -1,0 +1,90 @@
+.container {
+  min-height: 100vh;
+  background: #f7f8fa;
+  padding-bottom: 40rpx;
+}
+
+.banner {
+  background: linear-gradient(135deg, #ee0a24, #ff6034);
+  color: #fff;
+  padding: 40rpx 32rpx;
+}
+.banner-title {
+  font-size: 44rpx;
+  font-weight: 600;
+}
+.banner-sub {
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  opacity: 0.9;
+}
+
+.empty {
+  text-align: center;
+  color: #969799;
+  font-size: 28rpx;
+  padding: 120rpx 0;
+}
+
+.card {
+  display: flex;
+  align-items: center;
+  margin: 24rpx 24rpx 0;
+  padding: 28rpx 24rpx;
+  background: #fff;
+  border-radius: 16rpx;
+  box-shadow: 0 0 8rpx rgba(0, 0, 0, 0.08);
+}
+
+.left {
+  flex: 0 0 172rpx;
+  text-align: center;
+  border-right: 1rpx dashed #ebedf0;
+}
+.discount {
+  color: #ee0a24;
+  font-size: 44rpx;
+  font-weight: 600;
+}
+.min {
+  margin-top: 4rpx;
+  font-size: 22rpx;
+  color: #969799;
+}
+
+.main {
+  flex: 1;
+  padding: 0 20rpx;
+  overflow: hidden;
+}
+.title-row {
+  display: flex;
+  align-items: center;
+}
+.name {
+  font-size: 28rpx;
+  font-weight: 600;
+  margin-right: 12rpx;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.desc {
+  margin-top: 6rpx;
+  font-size: 22rpx;
+  color: #646566;
+}
+.time {
+  margin-top: 6rpx;
+  font-size: 20rpx;
+  color: #969799;
+}
+.meta {
+  margin-top: 6rpx;
+  font-size: 20rpx;
+  color: #969799;
+}
+
+.action {
+  flex: 0 0 auto;
+}

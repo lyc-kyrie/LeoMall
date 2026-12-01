@@ -101,6 +101,11 @@ Page({
     });
 
   },
+  goSeckill() {
+    wx.navigateTo({
+      url: '/pages/seckill/seckill'
+    });
+  },
   getCoupon(e) {
     if (!app.globalData.hasLogin) {
       wx.navigateTo({

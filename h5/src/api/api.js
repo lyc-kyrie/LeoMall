@@ -436,6 +436,38 @@ export function couponReceive(data) {
     data
   })
 }
+
+// ==================== 优惠券秒杀 ====================
+const SeckillList='/seckill/list'; //秒杀活动列表
+export function seckillList() {
+  return request({
+    url: SeckillList,
+    method: 'get'
+  })
+}
+export function seckillInfo(couponId) {
+  return request({
+    url: `/seckill/info/${couponId}`,
+    method: 'get'
+  })
+}
+// 抢购：异步落库，返回 claimId 后需轮询 seckillResult；
+// 建议传 { silentError: true } 由页面自行处理限流(429)/业务错误
+export function seckillClaim(couponId, config = {}) {
+  return request({
+    url: `/seckill/claim/${couponId}`,
+    method: 'post',
+    ...config
+  })
+}
+export function seckillResult(query, config = {}) {
+  return request({
+    url: '/seckill/result',
+    method: 'get',
+    params: query,
+    ...config
+  })
+}
 const CouponExchange='/coupon/exchange'; //优惠券兑换
 
 const StorageUpload='/storage/upload'; //图片上传,

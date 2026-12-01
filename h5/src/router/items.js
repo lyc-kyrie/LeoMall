@@ -54,6 +54,14 @@ export default [
     props: route => route.query
   },
   {
+    path: '/items/seckill',
+    name: 'seckill',
+    meta: {
+      title: '限时秒杀'
+    },
+    component: () => import('@/views/items/seckill')
+  },
+  {
     path: '/items/brand/:brandId',
     name: 'brand',
     props: true,

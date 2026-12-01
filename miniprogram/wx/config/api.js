@@ -96,6 +96,11 @@ module.exports = {
   CouponReceive: WxApiRoot + 'coupon/receive', //优惠券领取
   CouponExchange: WxApiRoot + 'coupon/exchange', //优惠券兑换
 
+  SeckillList: WxApiRoot + 'seckill/list', //秒杀活动列表
+  SeckillInfo: WxApiRoot + 'seckill/info/', //秒杀活动详情（拼接 couponId）
+  SeckillClaim: WxApiRoot + 'seckill/claim/', //秒杀抢购（拼接 couponId，POST）
+  SeckillResult: WxApiRoot + 'seckill/result', //秒杀领取结果轮询
+
   StorageUpload: WxApiRoot + 'storage/upload', //图片上传,
 
   UserIndex: WxApiRoot + 'user/index', //个人页面用户相关信息

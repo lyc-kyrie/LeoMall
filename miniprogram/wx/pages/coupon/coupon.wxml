@@ -1,6 +1,12 @@
 <view class="container">
   <scroll-view class="coupon-list" scroll-y="true" scroll-top="{{scrollTop}}">
 
+    <view class="seckill-entry" bindtap="goSeckill">
+      <text class="seckill-entry-label">限时秒杀</text>
+      <text class="seckill-entry-text">限量优惠券先到先得</text>
+      <text class="seckill-entry-go">去抢购 ></text>
+    </view>
+
     <view class="item" wx:for="{{couponList}}" wx:for-index="index" wx:for-item="item" wx:key="id" bindtap="getCoupon" data-index="{{item.id}}">
       <view class="tag">{{item.tag}}</view>
       <view class="content">

@@ -1,0 +1,33 @@
+<view class="container">
+  <view class="banner">
+    <view class="banner-title">限时秒杀</view>
+    <view class="banner-sub">限量优惠券 · 先到先得</view>
+  </view>
+
+  <view class="empty" wx:if="{{showPage && activities.length === 0}}">暂无秒杀活动</view>
+
+  <view class="card" wx:for="{{activities}}" wx:key="couponId">
+    <view class="left">
+      <view class="discount">¥{{item.discount}}</view>
+      <view class="min">满{{item.min}}元可用</view>
+    </view>
+    <view class="main">
+      <view class="title-row">
+        <text class="name">{{item.name}}</text>
+        <van-tag type="{{item.status === 'ONGOING' ? 'danger' : item.status === 'NOT_START' ? 'primary' : 'default'}}">{{item.statusText}}</van-tag>
+      </view>
+      <view class="desc">{{item.desc}}</view>
+      <view class="time">{{item.beginText}} ~ {{item.endText}}</view>
+      <view class="meta">限量{{item.stock}}张 · 每人限领{{item.limit}}张</view>
+    </view>
+    <view class="action">
+      <van-button round
+                  type="danger"
+                  size="small"
+                  disabled="{{item.status !== 'ONGOING'}}"
+                  loading="{{claimingId === item.couponId}}"
+                  bind:click="onClaim"
+                  data-id="{{item.couponId}}">{{item.buttonText}}</van-button>
+    </view>
+  </view>
+</view>

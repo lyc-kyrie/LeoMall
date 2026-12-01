@@ -1,5 +1,10 @@
 <template>
   <div class="coupon_list">
+    <div class="seckill-entry" @click="$router.push('/items/seckill')">
+      <span class="seckill-entry__label">限时秒杀</span>
+      <span class="seckill-entry__text">限量优惠券先到先得</span>
+      <span class="seckill-entry__go">去抢购 &gt;</span>
+    </div>
     <van-tabs v-model:active="activeIndex"
               type="card"
               sticky
@@ -108,6 +113,29 @@ export default {
 </script>
 
 <style lang="scss" scoped>
+
+.seckill-entry {
+  display: flex;
+  align-items: center;
+  margin: 10px 15px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, #ee0a24, #ff6034);
+  color: #fff;
+  font-size: 13px;
+}
+.seckill-entry__label {
+  font-weight: 600;
+  margin-right: 8px;
+}
+.seckill-entry__text {
+  flex: 1;
+  opacity: 0.9;
+  font-size: 12px;
+}
+.seckill-entry__go {
+  font-size: 12px;
+}
 
 .van-coupon-item {
   overflow: hidden;
