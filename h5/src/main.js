@@ -7,7 +7,9 @@ import Vant, { Lazyload } from 'vant';
 import 'vant/lib/index.css';
 import '@tokens';
 import '@/assets/scss/global.scss';
-import '@/assets/scss/iconfont/iconfont.css';
+// 阶段修复：移除旧版 litemall iconfont 覆盖。
+// 它用 !important 把 .van-icon 的字体族改成 "iconfont","vanIcon"（Vant2 码点），
+// 导致 Vant4 自带图标（cart-o/star-o 等）查不到字形而整块空白。
 
 import VueCountdown from '@chenfengyuan/vue-countdown';
 import { yuan, dateFormat } from '@/filter';

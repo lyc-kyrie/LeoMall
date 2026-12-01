@@ -25,7 +25,7 @@ export default {
           name: '精选',
           path: '/',
           pathName: 'home',
-          icon: 'compass-full',
+          icon: 'home-o',
           dot: false,
           info: ''
         },
@@ -33,7 +33,7 @@ export default {
           name: '分类',
           path: '/items',
           pathName: 'class',
-          icon: 'class-full',
+          icon: 'apps-o',
           dot: false,
           info: ''
         },
@@ -41,7 +41,7 @@ export default {
           name: '购物车',
           path: '/order',
           pathName: 'cart',
-          icon: 'cart-full',
+          icon: 'cart-o',
           dot: false,
           info: ''
         },
@@ -49,7 +49,7 @@ export default {
           name: '我的',
           path: '/user',
           pathName: 'user',
-          icon: 'wode',
+          icon: 'user-o',
           dot: false,
           info: ''
         }

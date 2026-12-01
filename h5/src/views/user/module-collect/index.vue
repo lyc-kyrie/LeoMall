@@ -15,7 +15,7 @@
                 @click="itemClick(item.valueId)">
         <template #footer>
           <van-button size="mini"
-                      icon="lajitong"
+                      icon="delete-o"
                       @click.stop="cancelCollect($event, i,item)">删除</van-button>
         </template>
       </van-card>

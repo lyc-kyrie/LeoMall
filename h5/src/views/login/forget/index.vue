@@ -2,7 +2,7 @@
 	<md-field-group class="foget_view">
 		<md-field
 			v-model="mobile"
-			icon="mobile"
+			icon="phone-o"
 			placeholder="请输入手机号"/>
 
 		<md-field

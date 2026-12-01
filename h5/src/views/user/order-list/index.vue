@@ -178,7 +178,6 @@ export default {
   components: {
     [Tab.name]: Tab,
     [Tabs.name]: Tabs,
-    [Panel.name]: Panel,
     [Card.name]: Card,
     [List.name]: List,
     [Tag.name]: Tag

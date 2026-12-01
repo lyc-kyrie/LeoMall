@@ -1,6 +1,6 @@
 <template>
 	<md-field-group class="register_submit">
-		<md-field v-model="code" icon="mobile" placeholder="请输入验证码">
+		<md-field v-model="code" icon="phone-o" placeholder="请输入验证码">
 			<template #rightIcon>
 				<div @click="getCode" class="getCode red">
 					<countdown v-if="counting" :time="60000" @end="countDownEnd">
@@ -10,7 +10,7 @@
 				</div>
 			</template>
 		</md-field>
-		<md-field v-model="username" icon="username" placeholder="请输入用户名"/>
+		<md-field v-model="username" icon="user-o" placeholder="请输入用户名"/>
 		<md-field v-model="password" icon="lock" placeholder="请输入密码"/>
 		<md-field v-model="repeatPassword" icon="lock" placeholder="请再次确认密码"/>
 

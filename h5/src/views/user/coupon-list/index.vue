@@ -47,8 +47,7 @@
 <script>
 import { couponMyList } from '@/api/api';
 
-import { Tab, Tabs, Card, List, CouponCell, CouponList } from 'vant';
-import _ from 'lodash';
+import { Tab, Tabs, List } from 'vant';
 
 export default {
   name: 'coupon-list',
@@ -103,11 +102,7 @@ export default {
   components: {
     [Tab.name]: Tab,
     [Tabs.name]: Tabs,
-    [Panel.name]: Panel,
-    [Card.name]: Card,
-    [List.name]: List,
-    CouponCell,
-    CouponList
+    [List.name]: List
   }
 };
 </script>

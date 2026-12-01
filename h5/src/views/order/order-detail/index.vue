@@ -20,7 +20,7 @@
     </div>
 
     <van-cell-group style="margin-top: 20px;">
-      <van-cell icon="dingwei"
+      <van-cell icon="location-o"
                 :title="`${orderInfo.consignee}  ${orderInfo.mobile}`"
                 :label="orderInfo.address" />
     </van-cell-group>

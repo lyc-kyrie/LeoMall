@@ -10,9 +10,9 @@
 			<md-field-group>
 				<md-field
 					v-model="account"
-					icon="username"
+					icon="user-o"
 					placeholder="请输入账号"
-					right-icon="clear-full"
+					right-icon="clear"
 					name="user"
 					@right-click="clearText"
 				/>
@@ -22,7 +22,7 @@
 					icon="lock"
 					placeholder="请输入密码"
 					:type="visiblePass ? 'text' : 'password'"
-					:right-icon="visiblePass ? 'eye-open' : 'eye-close'"
+					:right-icon="visiblePass ? 'eye-o' : 'closed-eye'"
 					name="password"
 					@right-click="visiblePass = !visiblePass"
 				/>
