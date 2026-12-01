@@ -95,3 +95,10 @@ deploy/cloud/package/leomall/leomall.jar
 
 ### 验收截屏仅保留本地，不入版本库（DESIGN-2D.md 中引用）###
 docs/design-shots/
+
+### jmeter 压测产物（令牌/任务数据/结果/编译产物均不入库，仅保留脚本）###
+jmeter/*.jtl
+jmeter/*.csv
+jmeter/*.txt
+jmeter/*.json
+jmeter/*.class
