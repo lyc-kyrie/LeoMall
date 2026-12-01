@@ -106,8 +106,18 @@ UNLOCK TABLES;
 
 LOCK TABLES `leomall_coupon` WRITE;
 /*!40000 ALTER TABLE `leomall_coupon` DISABLE KEYS */;
-INSERT INTO `leomall_coupon` VALUES (1,'限时满减券','全场通用','无限制',0,5.00,99.00,1,0,0,0,'[]',NULL,0,10,NULL,NULL,'2018-02-01 00:00:00','2018-02-01 00:00:00',0),(2,'限时满减券','全场通用','无限制',0,10.00,99.00,1,0,0,0,'[]',NULL,0,10,NULL,NULL,'2018-02-01 00:00:00','2018-02-01 00:00:00',0),(3,'新用户优惠券','全场通用','无限制',0,10.00,99.00,1,1,0,0,'[]',NULL,0,10,NULL,NULL,'2018-02-01 00:00:00','2018-02-01 00:00:00',0),(8,'可兑换优惠券','全场通用','仅兑换领券',0,15.00,99.00,1,2,0,0,'[]','DC6FF8SE',0,7,NULL,NULL,'2018-12-23 09:29:57','2018-12-23 09:29:57',0);
+INSERT INTO `leomall_coupon` VALUES (1,'全场通用券','全场通用，不限量领取','不限量',0,5.00,99.00,1,0,0,0,'[]',NULL,0,30,NULL,NULL,NOW(),NOW(),0),(2,'限时秒杀券','秒杀专享，限量抢购','限量',20,10.00,99.00,1,0,0,0,'[]',NULL,0,7,NULL,NULL,NOW(),NOW(),0);
 /*!40000 ALTER TABLE `leomall_coupon` ENABLE KEYS */;
+UNLOCK TABLES;
+
+--
+-- 秒杀活动：绑定「限时秒杀券」(coupon_id=2)，初始库存 20，活动窗口 3 天
+--
+
+LOCK TABLES `leomall_seckill_coupon` WRITE;
+/*!40000 ALTER TABLE `leomall_seckill_coupon` DISABLE KEYS */;
+INSERT INTO `leomall_seckill_coupon` VALUES (2,20,NOW(),DATE_ADD(NOW(), INTERVAL 3 DAY),NOW(),NOW());
+/*!40000 ALTER TABLE `leomall_seckill_coupon` ENABLE KEYS */;
 UNLOCK TABLES;
 
 --
