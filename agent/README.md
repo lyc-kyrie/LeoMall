@@ -73,6 +73,33 @@ curl http://127.0.0.1:8000/health
 
 商品改价或上下架后，需重跑导出脚本并重启服务。
 
+## 与本机 BFF 联调
+
+本机跑「h5 → Spring Boot BFF(8080) → Agent(8000)」时，服务间令牌必须**两侧同时存在且相等**，否则导购接口固定 401。
+
+| 侧 | 变量名 | 读取方式 |
+|---|---|---|
+| Python Agent | `INTERNAL_API_TOKEN` | 启动时 `load_dotenv(agent/.env, override=False)` 自动加载；进程环境变量优先 |
+| Java BFF | `LEOMALL_AGENT_INTERNAL_TOKEN` | 只能由环境变量注入，`application-wx.yml` 里 `internal-token: ${LEOMALL_AGENT_INTERNAL_TOKEN:}` **无默认值** |
+
+三个容易踩的点：
+
+1. **BFF 侧的变量是"启动时快照"**。用 `[Environment]::SetEnvironmentVariable(...,'User')` 或系统设置改完后，必须**新开终端**再 `java -jar`；已经在跑的终端和进程不会自动获得新值。
+2. **最危险的是只配一侧**。agent 有令牌、BFF 没有 → BFF 不发送 `X-Internal-Token` → agent 一律 401。反之 BFF 配了、agent 为空 → agent 直接放行，等于没有防护。
+3. **`.env.example` 里的令牌已清空**，新克隆的仓库必须先 `Copy-Item .env.example .env` 并填写令牌（或两侧都留空，此时 agent 仅在回环地址下不校验，能跑但没有防护）。
+
+启动顺序：先 agent（`/health` 可访问），再 BFF（BFF 的 `/leomall/wx/agent/chat` 依赖它）。
+
+自检（PowerShell，不回显令牌明文）：
+
+```powershell
+# 新令牌应 200，旧令牌应 401
+Invoke-RestMethod -Uri http://127.0.0.1:8000/health/detail `
+  -Headers @{ 'X-Internal-Token' = $env:INTERNAL_API_TOKEN }
+```
+
+若日志里出现多条相同的 `401 Unauthorized`，注意旧版 `sendLegacy()` 缺 `break` 会把一次失败发两遍（已修，见 `docs/CODE-NOTES-AGENT-CHAT.md` §10.5）。
+
 ## 代码结构
 
 DDD 分层：`app/domain`（模型与端口）、`app/application`（用例、Agent、工具）、
