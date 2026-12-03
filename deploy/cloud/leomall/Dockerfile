@@ -1,5 +1,6 @@
-# Java 8 运行时（temurin 是 openjdk:8-jre 的现行替代）
-FROM eclipse-temurin:8-jre-jammy
+# Java 17 运行时：Spring Boot 3.4.x + java.version=17（class file 61），
+# 旧镜像 openjdk:8-jre / temurin:8-jre 只认到 class 52，会 UnsupportedClassVersionError
+FROM eclipse-temurin:17-jre-jammy
 WORKDIR /app
 ENV TZ=Asia/Shanghai JAVA_OPTS="-Xms512m -Xmx1g"
 COPY leomall.jar leomall.jar
