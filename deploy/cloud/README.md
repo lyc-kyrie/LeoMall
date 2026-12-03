@@ -136,15 +136,17 @@ diff <(docker exec leomall-backend printenv LEOMALL_AGENT_INTERNAL_TOKEN) \
 
 ### 3.2 开发机本地跑同一套编排（Windows + Docker Desktop）
 
-本地与服务器用同一份 compose，区别只有 `.env` 里的地址与密钥：
+本地与服务器用同一份 compose，区别只有 `.env` 里的地址与密钥。日常用 `deploy/cloud/util/dev.ps1`：
 
 ```powershell
-cd C:\Users\LIU\Desktop\LYCHome\LeoMall
-pwsh -File deploy\cloud\util\package.ps1 -SkipBackend     # 复用已有 jar，只重跑 cloud 模式前端并组装
-cd deploy\cloud\package
-copy .env.example .env                                    # 填 PUBLIC_BASE_URL=http://localhost、两个密钥
-docker compose up -d --build
+pwsh -File deploy\cloud\util\dev.ps1            # 起；首次自动生成 package\.env（随机令牌与 JWT 密钥）
+pwsh -File deploy\cloud\util\dev.ps1 status     # 容器状态 + H5 / Admin / API / Agent 四项探活
+pwsh -File deploy\cloud\util\dev.ps1 rebuild    # 重跑 cloud 前端 + 组装 + 重建镜像（-Full 连 jar 一起打包）
+pwsh -File deploy\cloud\util\dev.ps1 logs -Service backend
+pwsh -File deploy\cloud\util\dev.ps1 down       # 停，数据保留
 ```
+
+手动等价流程：`package.ps1 -SkipBackend` → 进 `package/` → `copy .env.example .env` → `docker compose up -d --build`。
 
 - 访问：`http://localhost/`（H5）、`http://localhost/admin/`（后台）。
 - 端口不冲突：容器 MySQL 不映射到宿主机；nginx 独占 80，起之前确认 `Get-NetTCPConnection -LocalPort 80` 为空。
@@ -221,5 +223,6 @@ deploy/cloud/
 ├── leomall/Dockerfile      后端镜像（temurin 8-jre，jar 由打包脚本放入）
 ├── db/conf.d/my.cnf        MySQL 内存调优
 ├── util/package.ps1        开发机一键打包组装
+├── util/dev.ps1            本地 Docker 编排快捷入口（起/停/状态/日志/重建）
 └── package/                打包产物（git 忽略），整目录上传服务器
 ```
