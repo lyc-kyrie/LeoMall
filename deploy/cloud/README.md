@@ -151,7 +151,7 @@ pwsh -File deploy\cloud\util\dev.ps1 down       # 停，数据保留
 - 访问：`http://localhost/`（H5）、`http://localhost/admin/`（后台）。
 - 端口不冲突：容器 MySQL 不映射到宿主机；nginx 独占 80，起之前确认 `Get-NetTCPConnection -LocalPort 80` 为空。
 - **数据是初始化 SQL 的演示数据**，与开发机本机 MySQL 的库互不影响；要连本机库，把 backend 的 `SPRING_DATASOURCE_DRUID_URL` 改成 `host.docker.internal:3306` 并去掉 mysql 服务。
-- 默认 `LOCAL_FALLBACK=1`（零 LLM 密钥也能出确定性推荐）；配 `LLM_API_KEY` + `LOCAL_FALLBACK=0` 后才走大模型。
+- 默认 `LOCAL_FALLBACK=1`（零 LLM 密钥也能出确定性推荐）；接真实模型需同时配 `LLM_API_KEY`、`LLM_MODEL`、`LOCAL_FALLBACK=0`，见第 5 节。
 - 停止：`docker compose down`（数据留在 `./db/data` 与命名卷）。
 
 ## 4. 验证清单
@@ -172,17 +172,66 @@ docker exec leomall-agent python -c "import urllib.request;print(urllib.request.
 
 ## 5. 启用真实大模型导购（可选）
 
-默认 `LOCAL_FALLBACK=1`（零密钥确定性推荐）。接入 LLM：
+默认 `LOCAL_FALLBACK=1`（零密钥确定性推荐）。接真实模型**四项缺一不可**：
+
+| 变量 | 说明 | 不填的后果 |
+|---|---|---|
+| `LLM_API_KEY` | 网关密钥；为空时 `settings.py` 会自动把 `local_fallback` 置 true | 永远走确定性推荐 |
+| `LLM_MODEL` | 网关**实际支持**的模型 ID | compose 用 `${LLM_MODEL:-}` 注入空串，调用因 `model=""` 失败（`dev.ps1 status` 里 `model=` 为空即是此因） |
+| `LOCAL_FALLBACK=0` | 显式关闭本地兜底 | 编排默认 `1`，key 有效也永远 `degraded=true` |
+| `LLM_BASE_URL` | OpenAI 兼容地址，**必须带 `/v1`** | 默认 `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+
+两种注入位置，二选一：
 
 ```bash
+# A. 写进服务器 .env（持久；chmod 600）
 vim /opt/leomall/.env
-# LOCAL_FALLBACK=0
-# LLM_API_KEY=sk-xxx
-# LLM_MODEL=<控制台确认有效的模型ID>
-docker compose up -d agent    # 只重建 agent
+LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+LLM_API_KEY=sk-xxx
+LLM_MODEL=<网关实际支持的模型ID>
+LOCAL_FALLBACK=0
 ```
 
-密钥只存在于服务器 `.env`（chmod 600），不进镜像、不进 Git。
+```powershell
+# B. 开发机只在当前会话注入（不落盘；shell 环境变量优先级高于 .env）
+$env:LLM_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'LLM Key' -AsSecureString)).Password
+$env:LLM_MODEL   = '<模型ID>'
+$env:LOCAL_FALLBACK = '0'
+pwsh -File deploy\cloud\util\dev.ps1 up
+```
+
+改完**必须重建容器**，环境变量不会热加载：
+
+```bash
+docker compose up -d agent      # 不要用 restart：restart 复用旧环境，等于没改
+```
+
+先确认模型 ID 真实存在（避免 `model_not_found`）：
+
+```bash
+curl -s -H "Authorization: Bearer $LLM_API_KEY" \
+  https://dashscope.aliyuncs.com/compatible-mode/v1/models | head -c 400
+```
+
+验证配置是否生效：
+
+```bash
+docker exec leomall-agent python -c "import os,urllib.request,json;r=urllib.request.Request('http://127.0.0.1:8000/health/detail',headers={'X-Internal-Token':os.environ['INTERNAL_API_TOKEN']});d=json.load(urllib.request.urlopen(r));print(d['model'], d['local_fallback'])"
+# 期望：<你的模型ID> False；本机等效命令：pwsh -File deploy\cloud\util\dev.ps1 status
+```
+
+H5 提问后，BFF 返回里应为 `degraded=false`、`model=<模型ID>`；若仍是 `local-fallback`，按下表排查：
+
+| 现象 | 原因 |
+|---|---|
+| `local_fallback=True` | `LOCAL_FALLBACK` 没设 0，或 `LLM_API_KEY` 为空 |
+| `model=` 为空 / 报模型不存在 | `LLM_MODEL` 未设（编排注入了空串）或模型 ID 写错 |
+| 401 / invalid api key | key 错误，或 `LLM_BASE_URL` 少了 `/v1` |
+| 日志出现 embedding 失败 | 网关不提供 embeddings；显式配 `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_API_KEY`（默认复用 LLM 网关与 key，模型 `text-embedding-v4`、维度 1024） |
+| 频繁 429 | 调 `LLM_MAX_CONCURRENCY`（默认 2）、`LLM_MIN_INTERVAL_SECONDS`（默认 1.0）、`LLM_MAX_RETRIES`（默认 2） |
+
+密钥只存在于服务器 `.env`（chmod 600）或进程环境变量，不进镜像、不进 Git；**绝不能写进 `h5/.env.*` / `admin/.env.*`**，`VITE_*` 会被打进浏览器 bundle 等于公开。
+
 再开 Redis 语义缓存（可选，省 LLM 调用）：`.env` 设 `REDIS_URL=redis://redis:6379/0`，然后
 `docker compose --profile cache up -d --build`。
 
