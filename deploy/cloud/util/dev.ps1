@@ -89,7 +89,7 @@ function Show-Status {
     }
     $agent = docker ps --format '{{.Names}}' | Where-Object { $_ -eq 'leomall-agent' }
     if ($agent) {
-        docker exec leomall-agent python -c "import os,urllib.request,json;r=urllib.request.Request('http://127.0.0.1:8000/health/detail',headers={'X-Internal-Token':os.environ['INTERNAL_API_TOKEN']});d=json.load(urllib.request.urlopen(r,timeout=3));print('catalog_count=%s local_fallback=%s'%(d.get('catalog_count'),d.get('local_fallback')))" 2>$null |
+        docker exec leomall-agent python -c "import os,urllib.request,json;r=urllib.request.Request('http://127.0.0.1:8000/health/detail',headers={'X-Internal-Token':os.environ['INTERNAL_API_TOKEN']});d=json.load(urllib.request.urlopen(r,timeout=3));print('model=%s catalog=%s local_fallback=%s'%(d.get('model'),d.get('catalog_count'),d.get('local_fallback')))" 2>$null |
             ForEach-Object { Write-Host ("  {0,-14} {1}" -f 'Agent', $_) -ForegroundColor Green }
     }
 }
