@@ -868,3 +868,26 @@ padding-bottom: calc(8px + env(safe-area-inset-bottom));
 - **P1-3 已修复**：`sendLegacy()` 的非 506 失败路径补 `break`，一次失败不再发两遍请求、不再弹两条相同提示。
 - **服务间令牌轮换**：`agent/.env` 的 `INTERNAL_API_TOKEN` 从历史默认值换成 64 位强随机串；Java BFF 侧通过用户级环境变量 `LEOMALL_AGENT_INTERNAL_TOKEN` 注入同值。`agent/.env.example` 中的旧默认值同步清空，只留占位说明。
 - **端到端验证**：用同一密钥签发测试 JWT 调用 `POST /leomall/wx/agent/chat`，返回 `errno=0`；Agent 访问日志中 `POST /commerce/intents` 为 **200**（旧令牌仍为 401，符合预期）。
+
+---
+
+## 11. 启动前置条件速查（2026-12-03）
+
+本轮改动没有改变任何一端的启动命令，但改变了「启动前必须存在什么」：
+
+| 端 | 启动命令（与改动前一致） | 必须存在的东西 | 改动后的生效方式 |
+|---|---|---|---|
+| Agent | `.venv\Scripts\python.exe -m uvicorn app.presentation.server:app --host 127.0.0.1 --port 8000`（工作目录 `agent`） | `agent/.env` 的 `INTERNAL_API_TOKEN`（`load_dotenv` 自动读取，进程环境变量优先） | 改 `.env` 后重启进程 |
+| BFF | `java -jar server/leomall-all/target/leomall-all-0.1.0-exec.jar` | 进程环境里的 `LEOMALL_AGENT_INTERNAL_TOKEN` 与 `LEOMALL_JWT_SECRET`（后者 <32 字符直接启动失败） | 变量是启动时快照，必须**新开终端**再启动 |
+| nginx | `docker compose restart nginx` / `nginx -s reload` | — | `proxy_buffering off` 不 reload 不生效 |
+| h5 | `npm run dev` / `npm run build` | — | 无变化 |
+
+四条实际结论：
+
+1. 两侧变量名不同：`agent/.env` 的 `INTERNAL_API_TOKEN`，到 Java 侧叫 `LEOMALL_AGENT_INTERNAL_TOKEN`（`application-wx.yml` 无默认值）。
+2. **只配一侧必然 401**：agent 有令牌就校验，BFF 空值则不发 `X-Internal-Token`。
+3. 旧终端不继承后设的变量，这是"配置明明改了却还 401"的头号原因。
+4. 线上改 `.env` 必须 `docker compose up -d backend agent`；`restart` 复用旧环境，等于没改。
+
+详见 `deploy/cloud/README.md` §3 / §3.1（线上）与 `agent/README.md`「与本机 BFF 联调」（本机）。
+
