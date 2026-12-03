@@ -5,6 +5,10 @@ import path from 'path'
 
 // 阶段2D-4a：webpack/vue-cli → Vite5（与 h5 同基线）
 export default defineConfig({
+  // 部署在 nginx 的 /admin/ 子路径下：资源必须相对引用，
+  // 否则产物里的 /assets/... 会落到站点根（h5 目录）导致 404、页面空白。
+  // 路由是 hash 模式（createWebHashHistory），相对 base 不影响跳转。
+  base: './',
   plugins: [
     vue(),
     createSvgIconsPlugin({
