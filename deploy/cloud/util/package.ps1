@@ -7,7 +7,7 @@
 #   pwsh -File deploy\cloud\util\package.ps1 -SkipBackend     # 跳过后端构建（复用已有 jar）
 #
 # 产物：deploy\cloud\package\  —— 整个目录上传到服务器 /opt/leomall 即可 compose up
-# 依赖：Node 18+、JDK 8 + Maven、（可选 -ExportCatalog 时）uv + mysql 客户端 + 本机 MySQL
+# 依赖：Node 18+、JDK 17 + Maven、（可选 -ExportCatalog 时）uv + mysql 客户端 + 本机 MySQL
 param(
     [switch]$SkipFrontend,
     [switch]$SkipBackend,
@@ -22,7 +22,6 @@ Write-Host "仓库根：$RepoRoot`n输出包：$Pkg"
 
 # ---------- 1. 前端构建（cloud 模式：同源相对 API 路径） ----------
 if (-not $SkipFrontend) {
-    $env:NODE_OPTIONS = '--openssl-legacy-provider'   # Node 18+ 跑 webpack4 必需
     foreach ($app in @('admin', 'h5')) {
         $dir = Join-Path $RepoRoot $app
         Write-Host "`n===== 构建 $app ====="
@@ -32,7 +31,15 @@ if (-not $SkipFrontend) {
                 & npm install
                 if ($LASTEXITCODE -ne 0) { throw "$app npm install 失败" }
             }
-            & npx vue-cli-service build --mode cloud
+            # 前端已从 vue-cli 迁移到 Vite（vite.config.mjs + .env.cloud）；
+            # 有本地 vite 就用 vite，否则退回旧的 vue-cli（兼容未迁移的分支）
+            $vite = Join-Path $dir 'node_modules\.bin\vite.cmd'
+            if (Test-Path -LiteralPath $vite) {
+                & $vite build --mode cloud
+            } else {
+                $env:NODE_OPTIONS = '--openssl-legacy-provider'   # Node 18+ 跑 webpack4 必需
+                & npx --no-install vue-cli-service build --mode cloud
+            }
             if ($LASTEXITCODE -ne 0) { throw "$app 前端构建失败" }
         } finally { Pop-Location }
     }
@@ -40,7 +47,7 @@ if (-not $SkipFrontend) {
 
 # ---------- 2. 后端构建 ----------
 if (-not $SkipBackend) {
-    Write-Host "`n===== 构建后端（需 JDK 8） ====="
+    Write-Host "`n===== 构建后端（需 JDK 17） ====="
     Push-Location (Join-Path $RepoRoot 'server')
     try {
         if (Test-Path Env:SERVER__PORT) { Remove-Item Env:SERVER__PORT }
