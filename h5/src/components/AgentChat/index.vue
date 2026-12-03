@@ -132,7 +132,9 @@ export default {
       showHist: false,
       sessions: [],
       // 轮次序号：新会话/切换会话时递增，让仍在跑的旧流式回调失效
-      turnSeq: 0
+      turnSeq: 0,
+      // 当前流式请求的 AbortController：切会话/新会话/组件卸载时中止，及时释放后端 SSE 连接
+      streamAbort: null
     }
   },
   created() {
@@ -149,6 +151,8 @@ export default {
   },
   beforeUnmount() {
     window.removeEventListener('leomall:agent-open', this.openPanel)
+    // 组件销毁时中止在跑的流式请求（页面切走后没人消费，继续挂着只会占后端并发）
+    this.abortStream()
   },
   methods: {
     openPanel() {
@@ -160,6 +164,19 @@ export default {
     },
     closePanel() {
       this.visible = false
+    },
+    abortStream() {
+      const ctrl = this.streamAbort
+      this.streamAbort = null
+      if (ctrl) {
+        try {
+          ctrl.abort()
+        } catch (e) {
+          // abort 失败忽略：不影响后续流程
+        }
+      }
+      // 被中止的这轮已经结束，立即解锁输入（send() 的 finally 对旧轮次不会再生效）
+      this.sending = false
     },
     pushWelcome() {
       this.messages.push({
@@ -196,6 +213,7 @@ export default {
         })
     },
     switchSession(s) {
+      this.abortStream()
       this.turnSeq++
       this.sessionId = s.sessionId
       window.localStorage.setItem(STORAGE_KEY, s.sessionId)
@@ -265,6 +283,9 @@ export default {
       this.scrollToBottom()
       this.sending = true
       let streamed = false
+      // 每次发送独立的取消句柄：切会话/新会话/组件卸载时中止本次流
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
+      this.streamAbort = ctrl
       try {
         try {
           const res = await agentChatStream({ sessionId: this.sessionId, query: text }, token => {
@@ -272,7 +293,7 @@ export default {
             streamed = true
             live.content += token
             this.scrollToBottom()
-          })
+          }, { signal: ctrl ? ctrl.signal : undefined })
           if (turn !== this.turnSeq) return
           const data = (res && res.data) || {}
           if (data.sessionId) {
@@ -283,6 +304,8 @@ export default {
           live.content = data.reply || live.content || '抱歉，我暂时没能组织好语言，请再问我一次～'
           live.recommendations = (data.recommendations || []).slice(0, MAX_RECOMMENDATIONS)
         } catch (e) {
+          // 主动取消（切会话/新会话/卸载）：不提示错误，也不走同步兜底
+          if (e && e.cancelled) return
           if (turn !== this.turnSeq) return
           if (streamed) {
             // 已有部分流式文本：保留已输出内容，追加错误提示
@@ -294,6 +317,8 @@ export default {
           }
         }
       } finally {
+        // 只清自己的句柄，避免把后来者（新一次发送）的 controller 置空
+        if (this.streamAbort === ctrl) this.streamAbort = null
         if (turn === this.turnSeq) {
           this.sending = false
         }
@@ -327,6 +352,7 @@ export default {
       }
     },
     async newSession() {
+      this.abortStream()
       const oldSid = this.sessionId
       this.turnSeq++
       window.localStorage.removeItem(STORAGE_KEY)
