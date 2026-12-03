@@ -41,7 +41,7 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
 ## 2. 开发机打包（Windows / pwsh 7）
 
-依赖：Node 18+、JDK 8 + Maven；`-ExportCatalog` 时另需 uv、mysql 客户端和本机 MySQL（leomall 库已导入）。
+依赖：Node 18+、JDK 17 + Maven；`-ExportCatalog` 时另需 uv、mysql 客户端和本机 MySQL（leomall 库已导入）。
 
 ```powershell
 cd C:\Users\LIU\Desktop\LYCHome\LeoMall
@@ -78,7 +78,7 @@ vim .env
 | `MYSQL_ROOT_PASSWORD` | root 强随机口令（仅容器内用） |
 | `INTERNAL_API_TOKEN` | Java↔Agent 服务间令牌，长随机串；**两侧共用同一个值**，缺失时 backend 不发 `X-Internal-Token`，agent 一律 401 |
 | `LEOMALL_JWT_SECRET` | 用户端 JWT 签名密钥，**≥32 字符强随机串，必填**；缺失或过短 backend 拒绝启动。更换后所有已登录用户需重新登录 |
-| `MYSQL_APP_PASSWORD` | 应用账号口令，**必须与 db/init-sql/leomall.sql 中 `create user 'leomall'@'%' identified by '...'` 一致**；生产把 SQL 里的 `leomall123456` 一并改掉（首次启动前改，数据卷初始化后改 SQL 不再生效，需 `ALTER USER`） |
+| `MYSQL_APP_PASSWORD` | 应用账号口令，**必须与 db/init-sql/leomall.sql 中 `create user 'leomall'@'%' identified by '...'` 完全一致**（当前 SQL 是 `123456`，即模板默认值）；生产在首次启动前把 SQL 与 `.env` 一起改成强口令——数据卷初始化后再改 SQL 不生效，需 `ALTER USER` |
 
 启动：
 ```bash
@@ -133,6 +133,24 @@ diff <(docker exec leomall-backend printenv LEOMALL_AGENT_INTERNAL_TOKEN) \
 | agent 起不来，日志 `INTERNAL_API_TOKEN 未配置且 HOST 非回环地址` | 令牌为空；容器内 `HOST=0.0.0.0` 触发启动自检（防止裸奔） |
 | 导购一次性整段返回，无逐字效果 | nginx 未 reload，`proxy_buffering` 仍为默认 on |
 | 换了 `.env` 但行为没变 | 用了 `restart` 而非 `up -d`，容器环境还是旧的 |
+
+### 3.2 开发机本地跑同一套编排（Windows + Docker Desktop）
+
+本地与服务器用同一份 compose，区别只有 `.env` 里的地址与密钥：
+
+```powershell
+cd C:\Users\LIU\Desktop\LYCHome\LeoMall
+pwsh -File deploy\cloud\util\package.ps1 -SkipBackend     # 复用已有 jar，只重跑 cloud 模式前端并组装
+cd deploy\cloud\package
+copy .env.example .env                                    # 填 PUBLIC_BASE_URL=http://localhost、两个密钥
+docker compose up -d --build
+```
+
+- 访问：`http://localhost/`（H5）、`http://localhost/admin/`（后台）。
+- 端口不冲突：容器 MySQL 不映射到宿主机；nginx 独占 80，起之前确认 `Get-NetTCPConnection -LocalPort 80` 为空。
+- **数据是初始化 SQL 的演示数据**，与开发机本机 MySQL 的库互不影响；要连本机库，把 backend 的 `SPRING_DATASOURCE_DRUID_URL` 改成 `host.docker.internal:3306` 并去掉 mysql 服务。
+- 默认 `LOCAL_FALLBACK=1`（零 LLM 密钥也能出确定性推荐）；配 `LLM_API_KEY` + `LOCAL_FALLBACK=0` 后才走大模型。
+- 停止：`docker compose down`（数据留在 `./db/data` 与命名卷）。
 
 ## 4. 验证清单
 
