@@ -348,6 +348,9 @@ export default {
             continue
           }
           this.pushSystem(this.errorMessage(e))
+          // 2026-12-03：非 506 的失败不再重试。原先缺 break，会把同一个 query 再发一遍、
+          // 再报一次相同的错（用户会看到两条一样的系统提示、后端收到两次请求）。
+          break
         }
       }
     },
