@@ -1,4 +1,7 @@
-# LeoMall 本地 Docker 编排快捷入口（Windows / pwsh 7）
+﻿# LeoMall 本地 Docker 编排快捷入口（Windows）
+#
+# 没装 PowerShell 7 时用 powershell -File 代替（脚本兼容 Windows PowerShell 5.1；
+# 本文件必须保持 UTF-8 BOM，5.1 才能正确读中文，否则会报字符串未终止）。
 #
 # 用法：
 #   pwsh -File deploy\cloud\util\dev.ps1                    # 起（默认 -Action up）
@@ -89,8 +92,20 @@ function Show-Status {
     }
     $agent = docker ps --format '{{.Names}}' | Where-Object { $_ -eq 'leomall-agent' }
     if ($agent) {
-        docker exec leomall-agent python -c "import os,urllib.request,json;r=urllib.request.Request('http://127.0.0.1:8000/health/detail',headers={'X-Internal-Token':os.environ['INTERNAL_API_TOKEN']});d=json.load(urllib.request.urlopen(r,timeout=3));print('model=%s catalog=%s local_fallback=%s'%(d.get('model'),d.get('catalog_count'),d.get('local_fallback')))" 2>$null |
-            ForEach-Object { Write-Host ("  {0,-14} {1}" -f 'Agent', $_) -ForegroundColor Green }
+        # 容器重建瞬间会连不上，重试几次；5.1 下 native stderr 会抛 NativeCommandError，用 2>&1 吞掉
+        $probe = "import os,urllib.request,json;r=urllib.request.Request('http://127.0.0.1:8000/health/detail',headers={'X-Internal-Token':os.environ['INTERNAL_API_TOKEN']});d=json.load(urllib.request.urlopen(r,timeout=3));print('model=%s catalog=%s local_fallback=%s'%(d.get('model'),d.get('catalog_count'),d.get('local_fallback')))"
+        $line = $null
+        for ($i = 0; $i -lt 5 -and -not $line; $i++) {
+            $out = (docker exec leomall-agent python -c $probe 2>&1 | Out-String)
+            $hit = ($out -split "\r?\n" | Where-Object { $_ -match 'model=' } | Select-Object -First 1)
+            if ($hit) { $line = $hit.Trim() }
+            elseif ($i -lt 4) { Start-Sleep -Seconds 2 }
+        }
+        if ($line) {
+            Write-Host ("  {0,-14} {1}" -f 'Agent', $line) -ForegroundColor Green
+        } else {
+            Write-Host ("  {0,-14} 未就绪（容器可能正在启动，稍后重试 status）" -f 'Agent') -ForegroundColor Yellow
+        }
     }
 }
 
@@ -122,7 +137,10 @@ switch ($Action) {
     'rebuild' {
         $pkgArgs = @('-File', (Join-Path $PSScriptRoot 'package.ps1'))
         if (-not $Full) { $pkgArgs += '-SkipBackend' }
-        & pwsh @pkgArgs
+        # 优先 PowerShell 7；没装 pwsh 时回退到当前宿主（Windows PowerShell 5.1 同样可用）
+        $psExe = (Get-Command pwsh -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+        if (-not $psExe) { $psExe = (Get-Process -Id $PID).Path }
+        & $psExe @pkgArgs
         if ($LASTEXITCODE -ne 0) { throw 'package.ps1 构建失败，先修上面的报错' }
         Invoke-Up $true
     }

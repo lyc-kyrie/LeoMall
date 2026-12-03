@@ -1,4 +1,4 @@
-# LeoMall 云端部署包组装脚本（在开发机 Windows / pwsh 7 上运行）
+﻿# LeoMall 云端部署包组装脚本（在开发机 Windows / pwsh 7 上运行）
 #
 # 用法（仓库任意位置）：
 #   pwsh -File deploy\cloud\util\package.ps1                  # 全量：前端 + 后端 + 组装

@@ -148,6 +148,8 @@ pwsh -File deploy\cloud\util\dev.ps1 down       # 停，数据保留
 
 手动等价流程：`package.ps1 -SkipBackend` → 进 `package/` → `copy .env.example .env` → `docker compose up -d --build`。
 
+> 没装 PowerShell 7（`pwsh` 不在 PATH）时，把上面命令里的 `pwsh` 换成 `powershell` 即可。两个脚本都是 UTF-8 BOM、已兼容 Windows PowerShell 5.1；`rebuild` 会自动回退到当前宿主执行 `package.ps1`。
+
 - 访问：`http://localhost/`（H5）、`http://localhost/admin/`（后台）。
 - 端口不冲突：容器 MySQL 不映射到宿主机；nginx 独占 80，起之前确认 `Get-NetTCPConnection -LocalPort 80` 为空。
 - **数据是初始化 SQL 的演示数据**，与开发机本机 MySQL 的库互不影响；要连本机库，把 backend 的 `SPRING_DATASOURCE_DRUID_URL` 改成 `host.docker.internal:3306` 并去掉 mysql 服务。
