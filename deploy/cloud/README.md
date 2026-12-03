@@ -95,8 +95,8 @@ docker compose logs -f backend   # 看到 Started ... 即就绪
 
 | `.env` 里的变量 | 注入容器 | 容器内变量名 | 缺失后果 |
 |---|---|---|---|
-| `INTERNAL_API_TOKEN` | backend / agent / agent-worker | backend 侧叫 `LEOMALL_AGENT_INTERNAL_TOKEN`；agent 侧仍叫 `INTERNAL_API_TOKEN` | backend 不发送 `X-Internal-Token`；agent 已配令牌时请求一律 **401**（日志 `内部 token 无效`） |
-| `LEOMALL_JWT_SECRET` | backend | `LEOMALL_JWT_SECRET` | `JwtSecretInitializer` 拒绝启动，backend 反复重启 |
+| `INTERNAL_API_TOKEN` | backend / agent / agent-worker | backend 侧叫 `LEOMALL_AGENT_INTERNAL_TOKEN`；agent 侧仍叫 `INTERNAL_API_TOKEN` | 未设置：compose 插值阶段直接报错（backend 用了 `${INTERNAL_API_TOKEN:?}`）。值不一致或只有一侧有值：agent 有令牌就校验、backend 空值不发头 → **401**（agent 日志 `内部 token 无效`）。agent 容器里 `HOST=0.0.0.0`，令牌为空会被启动自检拒绝启动 |
+| `LEOMALL_JWT_SECRET` | backend | `LEOMALL_JWT_SECRET` | 未设置：compose 插值阶段直接报错；直接 `java -jar` 运行时 `JwtSecretInitializer` 拒绝启动（<32 字符同样拒绝） |
 | `PUBLIC_BASE_URL` | backend（命令行参数） | — | `docker compose` 插值阶段报错，容器根本不创建 |
 
 **改 `.env` 后必须重建容器**：
@@ -128,7 +128,9 @@ diff <(docker exec leomall-backend printenv LEOMALL_AGENT_INTERNAL_TOKEN) \
 | 现象 | 原因 |
 |---|---|
 | 导购 401，agent 日志 `POST /commerce/intents 401` | 两侧令牌不一致，或只配了一侧（未配的一侧不发头，另一侧却在校验） |
-| backend 起不来 / 反复重启 | `LEOMALL_JWT_SECRET` 缺失或短于 32 字符 |
+| `docker compose up` 直接报 `请在 .env 设置 ...` | 必填变量缺失（`${VAR:?}` 在插值阶段就中断，容器不会创建） |
+| backend 起不来 | `LEOMALL_JWT_SECRET` 缺失或短于 32 字符 |
+| agent 起不来，日志 `INTERNAL_API_TOKEN 未配置且 HOST 非回环地址` | 令牌为空；容器内 `HOST=0.0.0.0` 触发启动自检（防止裸奔） |
 | 导购一次性整段返回，无逐字效果 | nginx 未 reload，`proxy_buffering` 仍为默认 on |
 | 换了 `.env` 但行为没变 | 用了 `restart` 而非 `up -d`，容器环境还是旧的 |
 

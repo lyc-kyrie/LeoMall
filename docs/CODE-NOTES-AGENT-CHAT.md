@@ -878,14 +878,14 @@ padding-bottom: calc(8px + env(safe-area-inset-bottom));
 | 端 | 启动命令（与改动前一致） | 必须存在的东西 | 改动后的生效方式 |
 |---|---|---|---|
 | Agent | `.venv\Scripts\python.exe -m uvicorn app.presentation.server:app --host 127.0.0.1 --port 8000`（工作目录 `agent`） | `agent/.env` 的 `INTERNAL_API_TOKEN`（`load_dotenv` 自动读取，进程环境变量优先） | 改 `.env` 后重启进程 |
-| BFF | `java -jar server/leomall-all/target/leomall-all-0.1.0-exec.jar` | 进程环境里的 `LEOMALL_AGENT_INTERNAL_TOKEN` 与 `LEOMALL_JWT_SECRET`（后者 <32 字符直接启动失败） | 变量是启动时快照，必须**新开终端**再启动 |
+| BFF | `java -jar server/leomall-all/target/leomall-all-0.1.0-exec.jar` | 进程环境里的 `LEOMALL_AGENT_INTERNAL_TOKEN` 与 `LEOMALL_JWT_SECRET`（后者缺失或短于 32 字符即启动失败；线上 compose 在插值阶段就报错） | 变量是启动时快照，必须**新开终端**再启动 |
 | nginx | `docker compose restart nginx` / `nginx -s reload` | — | `proxy_buffering off` 不 reload 不生效 |
 | h5 | `npm run dev` / `npm run build` | — | 无变化 |
 
 四条实际结论：
 
 1. 两侧变量名不同：`agent/.env` 的 `INTERNAL_API_TOKEN`，到 Java 侧叫 `LEOMALL_AGENT_INTERNAL_TOKEN`（`application-wx.yml` 无默认值）。
-2. **只配一侧必然 401**：agent 有令牌就校验，BFF 空值则不发 `X-Internal-Token`。
+2. **只配一侧必出问题**：本机 agent 有令牌就校验、BFF 空值则不发 `X-Internal-Token` → 401；线上容器里 agent 的 `HOST=0.0.0.0`，令牌为空会被启动自检直接拒绝。
 3. 旧终端不继承后设的变量，这是"配置明明改了却还 401"的头号原因。
 4. 线上改 `.env` 必须 `docker compose up -d backend agent`；`restart` 复用旧环境，等于没改。
 
