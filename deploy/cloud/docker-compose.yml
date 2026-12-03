@@ -44,7 +44,7 @@ services:
       JAVA_OPTS: ${JAVA_OPTS:--Xms512m -Xmx1g}
       # 环境变量优先级最高，直接覆盖 jar 内 application-db.yml 的 localhost 连接串
       SPRING_DATASOURCE_DRUID_URL: jdbc:mysql://mysql:3306/leomall?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&verifyServerCertificate=false&useSSL=false
-      SPRING_DATASOURCE_DRUID_PASSWORD: ${MYSQL_APP_PASSWORD:-leomall123456}
+      SPRING_DATASOURCE_DRUID_PASSWORD: ${MYSQL_APP_PASSWORD:-123456}
       # P0-1：用户端 JWT 签名密钥，必填（>=32 字符强随机串），缺失则后端拒绝启动
       LEOMALL_JWT_SECRET: ${LEOMALL_JWT_SECRET:?请在 .env 设置 LEOMALL_JWT_SECRET}
       # 与 agent 的 INTERNAL_API_TOKEN 保持一致（application-wx.yml 已支持该环境变量）
