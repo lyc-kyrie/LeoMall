@@ -70,13 +70,14 @@ cp .env.example .env
 vim .env
 ```
 
-`.env` 必改四项：
+`.env` 必改五项：
 
 | 变量 | 说明 |
 |---|---|
-| `PUBLIC_BASE_URL` | `http://<服务器IP或域名>`，商品图片 URL 前缀，**末尾不带 /** |
+| `PUBLIC_BASE_URL` | `http://<服务器IP或域名>`，商品图片 URL 前缀，**末尾不带 /**；缺失时 compose 插值阶段直接报错 |
 | `MYSQL_ROOT_PASSWORD` | root 强随机口令（仅容器内用） |
-| `INTERNAL_API_TOKEN` | Java↔Agent 服务间令牌，长随机串 |
+| `INTERNAL_API_TOKEN` | Java↔Agent 服务间令牌，长随机串；**两侧共用同一个值**，缺失时 backend 不发 `X-Internal-Token`，agent 一律 401 |
+| `LEOMALL_JWT_SECRET` | 用户端 JWT 签名密钥，**≥32 字符强随机串，必填**；缺失或过短 backend 拒绝启动。更换后所有已登录用户需重新登录 |
 | `MYSQL_APP_PASSWORD` | 应用账号口令，**必须与 db/init-sql/leomall.sql 中 `create user 'leomall'@'%' identified by '...'` 一致**；生产把 SQL 里的 `leomall123456` 一并改掉（首次启动前改，数据卷初始化后改 SQL 不再生效，需 `ALTER USER`） |
 
 启动：
@@ -87,6 +88,49 @@ docker compose logs -f backend   # 看到 Started ... 即就绪
 ```
 
 首次启动 MySQL 自动执行 `db/init-sql/leomall.sql`（建库+建表+初始数据，仅数据卷为空时执行一次）。
+
+### 3.1 环境变量落到哪个容器、怎么生效
+
+`.env` 只是 compose 的变量源，进程真正读到的是 compose 注入的容器环境，两处变量名并不相同：
+
+| `.env` 里的变量 | 注入容器 | 容器内变量名 | 缺失后果 |
+|---|---|---|---|
+| `INTERNAL_API_TOKEN` | backend / agent / agent-worker | backend 侧叫 `LEOMALL_AGENT_INTERNAL_TOKEN`；agent 侧仍叫 `INTERNAL_API_TOKEN` | backend 不发送 `X-Internal-Token`；agent 已配令牌时请求一律 **401**（日志 `内部 token 无效`） |
+| `LEOMALL_JWT_SECRET` | backend | `LEOMALL_JWT_SECRET` | `JwtSecretInitializer` 拒绝启动，backend 反复重启 |
+| `PUBLIC_BASE_URL` | backend（命令行参数） | — | `docker compose` 插值阶段报错，容器根本不创建 |
+
+**改 `.env` 后必须重建容器**：
+
+```bash
+docker compose up -d backend agent   # compose 检测到环境变化会 recreate
+```
+
+`docker compose restart` 只重启进程、复用旧环境变量，**改了等于没改**——这是换令牌后仍然 401 的最常见原因。
+
+**改 `nginx/leomall.conf` 后必须重新加载**：
+
+```bash
+docker compose restart nginx
+# 或不动容器：docker compose exec nginx nginx -s reload
+```
+
+`proxy_buffering off` 不加载不生效，导购流式会退化成"憋一大块再一次性显示"。
+
+两侧令牌一致性自检（只输出结论，不回显明文）：
+
+```bash
+diff <(docker exec leomall-backend printenv LEOMALL_AGENT_INTERNAL_TOKEN) \
+     <(docker exec leomall-agent  printenv INTERNAL_API_TOKEN) && echo "token ok"
+```
+
+常见症状对照：
+
+| 现象 | 原因 |
+|---|---|
+| 导购 401，agent 日志 `POST /commerce/intents 401` | 两侧令牌不一致，或只配了一侧（未配的一侧不发头，另一侧却在校验） |
+| backend 起不来 / 反复重启 | `LEOMALL_JWT_SECRET` 缺失或短于 32 字符 |
+| 导购一次性整段返回，无逐字效果 | nginx 未 reload，`proxy_buffering` 仍为默认 on |
+| 换了 `.env` 但行为没变 | 用了 `restart` 而非 `up -d`，容器环境还是旧的 |
 
 ## 4. 验证清单
 
