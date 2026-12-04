@@ -674,3 +674,19 @@ CREATE TABLE `leomall_coupon_subscribe` (
 3. **本机工具链坑**（已写入 jmeter/README.md）：后台 shell PATH 缺 System32，kafka/jmeter 的 bat 脚本失败，均改 java 直启；Kafka Windows 残留 `.checkpoint.deleted` 文件需清理后才能启动；javac 需 `-encoding UTF-8`。
 
 **测试环境现状**：8081 测试实例与 Kafka 仍在运行（可直接联调 h5 秒杀页）；测试数据清理脚本见 jmeter/README.md「清理」节。
+
+### 事故记录：运行中 exec jar 被原地覆盖（2026-12-01 下午）
+
+**现象**：小程序「我的优惠券」三个 tab 全 0、列表空，但 DB 中 user123/sk0001 的领券记录完好。
+**根因**：8080（用户实例）与 8081（测试实例）均从 `server/leomall-all/target/leomall-all-0.1.0-exec.jar` 启动；
+11:23 的一次 `mvn package` **原地覆盖**了该 jar。Windows 下 Java 以共享写方式打开 zip，覆盖可成功，
+但运行中 JVM 按旧偏移懒加载类随即失效 → `NoClassDefFoundError`（8081 返回 500）/请求挂起（8080 超时）→
+小程序 mylist 请求失败，页面静默显示空列表。**非业务代码缺陷**（mylist/change/限领逻辑均验证正常）。
+**修复**：按原配置重启两实例——8080 用其原环境变量（JWT secret + agent internal token，从 PSReadLine 历史恢复，
+未开 Redis/秒杀开关）；8081 改从拷贝 jar `jmeter/run/leomall-8081.jar` 启动（免疫后续重编译）。
+重启后验证：8080 coupon/list 返回 2 张券、sk0001 mylist 返回 8 张、home/index 200。
+**防复发**：① 重编译后必须重启正在运行该 jar 的实例，禁止"边跑边 package"；
+② 长驻实例从拷贝 jar 启动（8081 已照此办理）；③ 排查同类"接口静默失败"先看后端日志有无
+`NoClassDefFoundError`/`ClassNotFoundException`，再怀疑业务逻辑。
+**附带事实**：user123 密码于 15:23 被修改（非本次事故相关）；券 901-903 于 11:53 被逻辑删除
+（清理操作），已领取记录仍可在 mylist 展示（findById 不过滤 deleted），属预期行为。

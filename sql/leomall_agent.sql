@@ -3,14 +3,23 @@
 -- 用途：用户与 Agent 的对话、消息与推荐商品落库，供管理后台查询。
 -- 幂等：可重复执行（会 DROP 并重建这三张表，不影响其他业务表）。
 -- 全量安装时，本文件里的 CREATE TABLE 也已同步追加到 leomall_table.sql。
+--
+-- 三张表的关系（一对多，按 id 串联）：
+--   leomall_agent_session (1) ──< leomall_agent_message (N) ──< leomall_agent_recommendation (N)
+--   会话                 逐轮消息                     每轮推荐的商品快照
+-- 注意：这是「业务台账」，与 Python 侧 SQLite（AgentState/偏好/轨迹）互不替代。
 -- =============================================================
 
 USE `leomall`;
 
+-- 必须按「子表 → 父表」顺序删除，否则外键/依赖会报错（这里虽无外键，仍保持习惯顺序）
 DROP TABLE IF EXISTS `leomall_agent_recommendation`;
 DROP TABLE IF EXISTS `leomall_agent_message`;
 DROP TABLE IF EXISTS `leomall_agent_session`;
 
+-- -------------------------------------------------------------
+-- 1) 会话表：一次「新会话」一条，status=1 表示用户已清空（不删记录，管理端仍可统计）
+-- -------------------------------------------------------------
 CREATE TABLE `leomall_agent_session` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `user_id` int(11) NOT NULL COMMENT '用户表的用户ID',
@@ -24,11 +33,16 @@ CREATE TABLE `leomall_agent_session` (
   `update_time` datetime DEFAULT NULL COMMENT '更新时间',
   `deleted` tinyint(1) DEFAULT '0' COMMENT '逻辑删除',
   PRIMARY KEY (`id`),
+  -- session_id 全局唯一：Java 生成 lt-{userId}-{random}，Python 侧直接沿用这个值
   UNIQUE KEY `agent_session_uk` (`session_id`),
+  -- 按 user_id 查「我的会话列表」；按 add_time 排序
   KEY `agent_session_user` (`user_id`),
   KEY `agent_session_add_time` (`add_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能导购会话表';
 
+-- -------------------------------------------------------------
+-- 2) 消息表：一问一答两条（role=user / assistant），是历史接口的数据来源
+-- -------------------------------------------------------------
 CREATE TABLE `leomall_agent_message` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `session_id` varchar(63) NOT NULL COMMENT '会话业务ID',
@@ -42,11 +56,16 @@ CREATE TABLE `leomall_agent_message` (
   `update_time` datetime DEFAULT NULL COMMENT '更新时间',
   `deleted` tinyint(1) DEFAULT '0' COMMENT '逻辑删除',
   PRIMARY KEY (`id`),
+  -- 历史接口按 (session_id) 取最近 100 条；user_id 用于越权排查；add_time 保证顺序稳定
   KEY `agent_message_session` (`session_id`),
   KEY `agent_message_user` (`user_id`),
   KEY `agent_message_add_time` (`add_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能导购消息表';
 
+-- -------------------------------------------------------------
+-- 3) 推荐记录表：一条商品卡一行，既是「展示快照」也是「点击埋点」的载体
+--    message_id 把推荐挂到某条助手消息上；Java 落库时价格/图片一律取主库值
+-- -------------------------------------------------------------
 CREATE TABLE `leomall_agent_recommendation` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `message_id` int(11) NOT NULL DEFAULT '0' COMMENT '关联的助手消息ID',
