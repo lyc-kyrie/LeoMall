@@ -23,37 +23,38 @@ router.beforeEach((to, from, next) => {
     if (to.path === '/login') {
       next({ path: '/' })
       NProgress.done() // if current page is dashboard will not trigger	afterEach hook, so manually handle it
-    } else {
-      // P0-3：初始弱口令登录后，除修改密码页外全部拦截
-      const mustChangePassword = sessionStorage.getItem('mustChangePassword') === '1'
-      if (store.getters.perms.length === 0) { // 判断当前用户是否已拉取完user_info信息
-        store.dispatch('GetUserInfo').then(res => { // 拉取user_info
-          const perms = res.data.data.perms // note: perms must be a array! such as: ['GET /aaa','POST /bbb']
-          store.dispatch('GenerateRoutes', { perms }).then(() => { // 根据perms权限生成可访问的路由表
-            store.getters.addRoutes.forEach(r => router.addRoute(r)) // 动态添加可访问路由表
-            if (mustChangePassword && to.path !== '/profile/password') {
-              next({ path: '/profile/password', replace: true })
-            } else {
-              next({ ...to, replace: true }) // hack方法 确保addRoutes已完成 ,set the replace: true so the navigation will not leave a history record
-            }
-          })
-        }).catch((err) => {
-          store.dispatch('FedLogOut').then(() => {
-            Message.error(err || 'Verification failed, please login again')
-            next({ path: '/' })
-          })
+    } else if (store.getters.perms.length === 0) { // 判断当前用户是否已拉取完user_info信息
+      store.dispatch('GetUserInfo').then(res => { // 拉取user_info
+        const perms = res.data.data.perms // note: perms must be a array! such as: ['GET /aaa','POST /bbb']
+        store.dispatch('GenerateRoutes', { perms }).then(() => { // 根据perms权限生成可访问的路由表
+          store.getters.addRoutes.forEach(r => router.addRoute(r)) // 动态添加可访问路由表
+          // P0-3：初始弱口令标记来自 GetUserInfo（后端 /auth/info 下发），
+          // 不再读 sessionStorage，刷新/新窗口/别处改密后都能与后端保持一致
+          if (store.getters.mustChangePassword && to.path !== '/profile/password') {
+            next({ path: '/profile/password', replace: true })
+          } else {
+            // vue-router 4 在守卫之前就会解析 redirect：若刷新时访问的是尚未注册的动态路由，
+            // to 已经被 catch-all 改写成 /404，直接用 {...to} 会永远停在 404。
+            // 用 redirectedFrom 回到用户真正请求的地址，addRoute 之后再重新解析。
+            next({ ...(to.redirectedFrom || to), replace: true }) // hack方法 确保addRoutes已完成 ,set the replace: true so the navigation will not leave a history record
+          }
         })
-      } else {
-        // 没有动态改变权限的需求可直接next() 删除下方权限判断 ↓
-        if (mustChangePassword && to.path !== '/profile/password') {
-          next({ path: '/profile/password', replace: true })
-        } else if (hasPermission(store.getters.perms, to.meta.perms)) {
-          next()
-        } else {
-          next({ path: '/401', replace: true, query: { noGoBack: true }})
-        }
-        // 可删 ↑
-      }
+      }).catch((err) => {
+        store.dispatch('FedLogOut').then(() => {
+          Message.error(err || 'Verification failed, please login again')
+          next({ path: '/' })
+        })
+      })
+    } else if (to.path === '/profile/password') {
+      // P0-3：改密页直通，避免对同一路径反复重定向造成「点了没反应」
+      next()
+    } else if (store.getters.mustChangePassword) {
+      // P0-3：初始弱口令未修改，除改密页外一律拦截（服务端另有 608 兜底）
+      next({ path: '/profile/password', replace: true })
+    } else if (hasPermission(store.getters.perms, to.meta.perms)) {
+      next()
+    } else {
+      next({ path: '/401', replace: true, query: { noGoBack: true }})
     }
   } else {
     /* has no token*/

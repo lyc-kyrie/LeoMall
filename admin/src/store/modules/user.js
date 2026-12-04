@@ -9,7 +9,8 @@ const user = {
     name: '',
     avatar: '',
     roles: [],
-    perms: []
+    perms: [],
+    mustChangePassword: false
   },
 
   mutations: {
@@ -27,6 +28,9 @@ const user = {
     },
     SET_PERMS: (state, perms) => {
       state.perms = perms
+    },
+    SET_MUST_CHANGE_PASSWORD: (state, mustChangePassword) => {
+      state.mustChangePassword = !!mustChangePassword
     }
   },
 
@@ -40,12 +44,8 @@ const user = {
           const token = data.token
           commit('SET_TOKEN', token)
           setToken(token)
-          // P0-3：初始弱口令登录后强制修改密码（路由守卫拦截）
-          if (data.mustChangePassword) {
-            sessionStorage.setItem('mustChangePassword', '1')
-          } else {
-            sessionStorage.removeItem('mustChangePassword')
-          }
+          // P0-3：初始弱口令标记由后端下发，登录时先写入 store，GetUserInfo 会再次对齐
+          commit('SET_MUST_CHANGE_PASSWORD', data.mustChangePassword)
           resolve()
         }).catch(error => {
           reject(error)
@@ -68,6 +68,8 @@ const user = {
           commit('SET_ROLES', data.roles)
           commit('SET_NAME', data.name)
           commit('SET_AVATAR', data.avatar)
+          // P0-3：/auth/info 也带该标记，保证刷新、新窗口、别处改密后状态一致
+          commit('SET_MUST_CHANGE_PASSWORD', data.mustChangePassword)
           resolve(response)
         }).catch(error => {
           reject(error)
@@ -83,7 +85,7 @@ const user = {
           commit('SET_ROLES', [])
           commit('SET_PERMS', [])
           removeToken()
-          sessionStorage.removeItem('mustChangePassword')
+          commit('SET_MUST_CHANGE_PASSWORD', false)
           resetRouter()
 
           // reset visited views and cached views
@@ -102,8 +104,9 @@ const user = {
       return new Promise(resolve => {
         commit('SET_TOKEN', '')
         commit('SET_ROLES', [])
+        commit('SET_PERMS', [])
         removeToken()
-        sessionStorage.removeItem('mustChangePassword')
+        commit('SET_MUST_CHANGE_PASSWORD', false)
         resolve()
       })
     },

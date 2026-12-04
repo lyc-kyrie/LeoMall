@@ -6,7 +6,7 @@
 
     <div class="login-card">
       <div class="login-brand">
-        <div class="login-brand-mark">L</div>
+        <img class="login-brand-mark" src="/favicon.ico" alt="LeoMall" />
         <div class="login-brand-text">
           <div class="login-brand-name">LeoMall 管理端</div>
           <div class="login-brand-sub">智能商城运营后台</div>
@@ -160,13 +160,7 @@ export default {
       width: 40px;
       height: 40px;
       border-radius: 12px;
-      background: #1890ff;
-      color: #fff;
-      font-size: 20px;
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      object-fit: contain;
       flex: none;
     }
     .login-brand-name {

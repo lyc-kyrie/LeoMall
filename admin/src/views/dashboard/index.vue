@@ -28,13 +28,13 @@
       <div class="dash-side">
         <div v-if="canOrder || canAftersale" class="dash-panel">
           <div class="dash-panel-title">待办事项</div>
-          <div v-if="canOrder" class="dash-todo-row" @click="$router.push('/mall/order')">
+          <div v-if="canOrder" class="dash-todo-row" @click="$router.push('/order/list')">
             <span class="dash-todo-dot" style="background:#f5a623" />
             <span class="dash-todo-label">待发货订单</span>
             <span class="dash-todo-num">{{ todoShip }}</span>
             <el-icon class="dash-todo-arrow"><ArrowRight /></el-icon>
           </div>
-          <div v-if="canAftersale" class="dash-todo-row" @click="$router.push('/mall/aftersale')">
+          <div v-if="canAftersale" class="dash-todo-row" @click="$router.push('/order/aftersale')">
             <span class="dash-todo-dot" style="background:#e5484d" />
             <span class="dash-todo-label">待审核售后</span>
             <span class="dash-todo-num">{{ todoAftersale }}</span>
@@ -42,7 +42,7 @@
           </div>
         </div>
 
-        <div v-if="canAgent" class="dash-panel dash-ai" @click="$router.push('/agent/stats')">
+        <div v-if="canAgent" class="dash-panel dash-ai" @click="$router.push('/data/agent?tab=stats')">
           <div class="dash-panel-title">AI 导购</div>
           <div class="dash-ai-body">
             <div>
@@ -61,7 +61,7 @@
       <div v-if="canOrder" class="dash-panel dash-recent">
         <div class="dash-panel-title">
           最近订单
-          <el-button link type="primary" class="dash-more" @click="$router.push('/mall/order')">查看全部</el-button>
+          <el-button link type="primary" class="dash-more" @click="$router.push('/order/list')">查看全部</el-button>
         </div>
         <el-table stripe :data="recentOrders" :show-header="true">
           <el-table-column prop="orderSn" label="订单号" min-width="150" show-overflow-tooltip />

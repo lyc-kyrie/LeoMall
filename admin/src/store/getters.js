@@ -10,6 +10,7 @@ const getters = {
   name: state => state.user.name,
   roles: state => state.user.roles,
   perms: state => state.user.perms,
+  mustChangePassword: state => state.user.mustChangePassword,
   permission_routes: state => state.permission.routes,
   addRoutes: state => state.permission.addRoutes
 }

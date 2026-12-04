@@ -30,7 +30,8 @@ export default {
       this.$router.push({ path: '/profile/notice' })
     },
     checkNotice() {
-      if (this.hasNotice) {
+      // P0-3：初始密码未修改时后端统一返回 608，跳轮询只会刷告警
+      if (this.hasNotice || this.$store.getters.mustChangePassword) {
         return
       }
       nNotice().then(response => {

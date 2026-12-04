@@ -2,9 +2,10 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 
 /* Layout */
 import Layout from '@/views/layout/Layout'
+import { featureFlags } from '@/settings'
 
 /** note: Submenu only appear when children.length>=1
- *  detail see  https://panjiachen.github.io/vue-element-admin-site/guide/essentials/router-and-nav.html
+ *  detail see  https://panjiachen.github.io/vue-admin-template/guide/essentials/router-and-nav.html
  **/
 
 /**
@@ -18,6 +19,7 @@ import Layout from '@/views/layout/Layout'
     perms: ['GET /aaa','POST /bbb']     will control the page perms (you can set multiple perms)
     title: 'title'               the name show in submenu and breadcrumb (recommend set)
     icon: 'svg-name'             the icon show in the sidebar,
+    badge: 'key'                 sidebar badge key (see Sidebar/index.vue menuBadges)
     noCache: true                if true ,the page will no be cached(default is false)
   }
 **/
@@ -56,7 +58,9 @@ export const constantRoutes = [
   {
     path: '',
     component: Layout,
-    redirect: 'dashboard',
+    // 必须是绝对路径：vue-router 4 会把字符串 redirect 按「当前所在路径」解析，
+    // 从 /profile/password 跳到 "/" 时 'dashboard' 会变成 /profile/dashboard → 落 404。
+    redirect: '/dashboard',
     children: [
       {
         path: 'dashboard',
@@ -68,164 +72,16 @@ export const constantRoutes = [
   }
 ]
 
+/**
+ * 侧边栏信息架构（2026-12 重构）：
+ * 首页 / 商品 / 订单 / 用户 / 营销 / 数据 / 系统（含配置）—— 每个顶级菜单唯一语义图标。
+ * - 订单/售后从「商场管理」提升为顶级「订单管理」，带待处理数 badge
+ * - 类目/品牌归入商品；行政区域/对象存储/内容配置归入系统-配置管理
+ * - 收藏/足迹/搜索历史/收货地址降级为 hidden 路由（保留 URL 直达，不再占菜单）
+ * - 统计三页合一、智能助手两页合一（tab 切换）
+ * - 外链菜单整体移除；团购按 featureFlags.groupon 显隐
+ */
 export const asyncRoutes = [
-  {
-    path: '/user',
-    component: Layout,
-    redirect: 'noredirect',
-    alwaysShow: true,
-    name: 'userManage',
-    meta: {
-      title: 'app.menu.user',
-      icon: 'chart'
-    },
-    children: [
-      {
-        path: 'user',
-        component: () => import('@/views/user/user'),
-        name: 'user',
-        meta: {
-          perms: ['GET /leomall/admin/user/list'],
-          title: 'app.menu.user_user',
-          noCache: true
-        }
-      },
-      {
-        path: 'address',
-        component: () => import('@/views/user/address'),
-        name: 'address',
-        meta: {
-          perms: ['GET /leomall/admin/address/list'],
-          title: 'app.menu.user_address',
-          noCache: true
-        }
-      },
-      {
-        path: 'collect',
-        component: () => import('@/views/user/collect'),
-        name: 'collect',
-        meta: {
-          perms: ['GET /leomall/admin/collect/list'],
-          title: 'app.menu.user_collect',
-          noCache: true
-        }
-      },
-      {
-        path: 'footprint',
-        component: () => import('@/views/user/footprint'),
-        name: 'footprint',
-        meta: {
-          perms: ['GET /leomall/admin/footprint/list'],
-          title: 'app.menu.user_footprint',
-          noCache: true
-        }
-      },
-      {
-        path: 'history',
-        component: () => import('@/views/user/history'),
-        name: 'history',
-        meta: {
-          perms: ['GET /leomall/admin/history/list'],
-          title: 'app.menu.user_history',
-          noCache: true
-        }
-      },
-      {
-        path: 'feedback',
-        component: () => import('@/views/user/feedback'),
-        name: 'feedback',
-        meta: {
-          perms: ['GET /leomall/admin/feedback/list'],
-          title: 'app.menu.user_feedback',
-          noCache: true
-        }
-      }
-    ]
-  },
-
-  {
-    path: '/mall',
-    component: Layout,
-    redirect: 'noredirect',
-    alwaysShow: true,
-    name: 'mallManage',
-    meta: {
-      title: 'app.menu.mall',
-      icon: 'chart'
-    },
-    children: [
-      {
-        path: 'region',
-        component: () => import('@/views/mall/region'),
-        name: 'region',
-        meta: {
-          title: 'app.menu.mall_region',
-          noCache: true
-        }
-      },
-      {
-        path: 'brand',
-        component: () => import('@/views/mall/brand'),
-        name: 'brand',
-        meta: {
-          perms: ['GET /leomall/admin/brand/list', 'POST /leomall/admin/brand/create', 'GET /leomall/admin/brand/read', 'POST /leomall/admin/brand/update', 'POST /leomall/admin/brand/delete'],
-          title: 'app.menu.mall_brand',
-          noCache: true
-        }
-      },
-      {
-        path: 'category',
-        component: () => import('@/views/mall/category'),
-        name: 'category',
-        meta: {
-          perms: ['GET /leomall/admin/category/list', 'POST /leomall/admin/category/create', 'GET /leomall/admin/category/read', 'POST /leomall/admin/category/update', 'POST /leomall/admin/category/delete'],
-          title: 'app.menu.mall_category',
-          noCache: true
-        }
-      },
-      {
-        path: 'order',
-        component: () => import('@/views/mall/order'),
-        name: 'order',
-        meta: {
-          perms: ['GET /leomall/admin/order/list', 'GET /leomall/admin/order/detail', 'POST /leomall/admin/order/ship', 'POST /leomall/admin/order/refund', 'POST /leomall/admin/order/delete', 'POST /leomall/admin/order/reply'],
-          title: 'app.menu.mall_order',
-          noCache: true
-        }
-      },
-      {
-        path: 'aftersale',
-        component: () => import('@/views/mall/aftersale'),
-        name: 'aftersale',
-        meta: {
-          perms: ['GET /leomall/admin/aftersale/list', 'GET /leomall/admin/aftersale/detail', 'POST /leomall/admin/order/receive', 'POST /leomall/admin/aftersale/complete', 'POST /leomall/admin/aftersale/reject'],
-          title: 'app.menu.mall_aftersale',
-          noCache: true
-        }
-      },
-      {
-        path: 'issue',
-        component: () => import('@/views/mall/issue'),
-        name: 'issue',
-        meta: {
-          perms: ['GET /leomall/admin/issue/list', 'POST /leomall/admin/issue/create', 'GET /leomall/admin/issue/read', 'POST /leomall/admin/issue/update', 'POST /leomall/admin/issue/delete'],
-          title: 'app.menu.mall_issue',
-          noCache: true
-        }
-      },
-      {
-        path: 'keyword',
-        component: () => import('@/views/mall/keyword'),
-        name: 'keyword',
-        meta: {
-          perms: ['GET /leomall/admin/keyword/list', 'POST /leomall/admin/keyword/create', 'GET /leomall/admin/keyword/read', 'POST /leomall/admin/keyword/update', 'POST /leomall/admin/keyword/delete'],
-          title: 'app.menu.mall_keyword',
-          noCache: true
-        }
-      }
-    ]
-  },
-
   {
     path: '/goods',
     component: Layout,
@@ -234,7 +90,7 @@ export const asyncRoutes = [
     name: 'goodsManage',
     meta: {
       title: 'app.menu.goods',
-      icon: 'chart'
+      icon: 'list'
     },
     children: [
       {
@@ -269,6 +125,26 @@ export const asyncRoutes = [
         hidden: true
       },
       {
+        path: 'category',
+        component: () => import('@/views/mall/category'),
+        name: 'category',
+        meta: {
+          perms: ['GET /leomall/admin/category/list', 'POST /leomall/admin/category/create', 'GET /leomall/admin/category/read', 'POST /leomall/admin/category/update', 'POST /leomall/admin/category/delete'],
+          title: 'app.menu.mall_category',
+          noCache: true
+        }
+      },
+      {
+        path: 'brand',
+        component: () => import('@/views/mall/brand'),
+        name: 'brand',
+        meta: {
+          perms: ['GET /leomall/admin/brand/list', 'POST /leomall/admin/brand/create', 'GET /leomall/admin/brand/read', 'POST /leomall/admin/brand/update', 'POST /leomall/admin/brand/delete'],
+          title: 'app.menu.mall_brand',
+          noCache: true
+        }
+      },
+      {
         path: 'comment',
         component: () => import('@/views/goods/comment'),
         name: 'goodsComment',
@@ -280,6 +156,123 @@ export const asyncRoutes = [
       }
     ]
   },
+
+  {
+    path: '/order',
+    component: Layout,
+    redirect: 'noredirect',
+    alwaysShow: true,
+    name: 'orderManage',
+    meta: {
+      title: 'app.menu.order',
+      icon: 'shopping',
+      badge: 'orderTotal'
+    },
+    children: [
+      {
+        path: 'list',
+        component: () => import('@/views/mall/order'),
+        name: 'order',
+        meta: {
+          perms: ['GET /leomall/admin/order/list', 'GET /leomall/admin/order/detail', 'POST /leomall/admin/order/ship', 'POST /leomall/admin/order/refund', 'POST /leomall/admin/order/delete', 'POST /leomall/admin/order/reply'],
+          title: 'app.menu.order_list',
+          badge: 'orderTodo',
+          noCache: true
+        }
+      },
+      {
+        path: 'aftersale',
+        component: () => import('@/views/mall/aftersale'),
+        name: 'aftersale',
+        meta: {
+          perms: ['GET /leomall/admin/aftersale/list', 'GET /leomall/admin/aftersale/detail', 'POST /leomall/admin/order/receive', 'POST /leomall/admin/aftersale/complete', 'POST /leomall/admin/aftersale/reject'],
+          title: 'app.menu.mall_aftersale',
+          badge: 'aftersaleTodo',
+          noCache: true
+        }
+      }
+    ]
+  },
+
+  {
+    path: '/user',
+    component: Layout,
+    redirect: 'noredirect',
+    alwaysShow: true,
+    name: 'userManage',
+    meta: {
+      title: 'app.menu.user',
+      icon: 'peoples'
+    },
+    children: [
+      {
+        path: 'user',
+        component: () => import('@/views/user/user'),
+        name: 'user',
+        meta: {
+          perms: ['GET /leomall/admin/user/list'],
+          title: 'app.menu.user_user',
+          noCache: true
+        }
+      },
+      {
+        path: 'feedback',
+        component: () => import('@/views/user/feedback'),
+        name: 'feedback',
+        meta: {
+          perms: ['GET /leomall/admin/feedback/list'],
+          title: 'app.menu.user_feedback',
+          noCache: true
+        }
+      },
+      // 低频行为数据：不占菜单，保留路由供会员详情/URL 直达
+      {
+        path: 'address',
+        component: () => import('@/views/user/address'),
+        name: 'address',
+        meta: {
+          perms: ['GET /leomall/admin/address/list'],
+          title: 'app.menu.user_address',
+          noCache: true
+        },
+        hidden: true
+      },
+      {
+        path: 'collect',
+        component: () => import('@/views/user/collect'),
+        name: 'collect',
+        meta: {
+          perms: ['GET /leomall/admin/collect/list'],
+          title: 'app.menu.user_collect',
+          noCache: true
+        },
+        hidden: true
+      },
+      {
+        path: 'footprint',
+        component: () => import('@/views/user/footprint'),
+        name: 'footprint',
+        meta: {
+          perms: ['GET /leomall/admin/footprint/list'],
+          title: 'app.menu.user_footprint',
+          noCache: true
+        },
+        hidden: true
+      },
+      {
+        path: 'history',
+        component: () => import('@/views/user/history'),
+        name: 'history',
+        meta: {
+          perms: ['GET /leomall/admin/history/list'],
+          title: 'app.menu.user_history',
+          noCache: true
+        },
+        hidden: true
+      }
+    ]
+  },
+
   {
     path: '/promotion',
     component: Layout,
@@ -288,7 +281,7 @@ export const asyncRoutes = [
     name: 'promotionManage',
     meta: {
       title: 'app.menu.promotion',
-      icon: 'chart'
+      icon: 'money'
     },
     children: [
       {
@@ -354,6 +347,7 @@ export const asyncRoutes = [
         },
         hidden: true
       },
+      // 团购业务未启用时整组隐藏（src/settings.js featureFlags.groupon）
       {
         path: 'groupon-rule',
         component: () => import('@/views/promotion/grouponRule'),
@@ -362,7 +356,8 @@ export const asyncRoutes = [
           perms: ['GET /leomall/admin/groupon/list', 'POST /leomall/admin/groupon/create', 'POST /leomall/admin/groupon/update', 'POST /leomall/admin/groupon/delete'],
           title: 'app.menu.promotion_groupon_rule',
           noCache: true
-        }
+        },
+        hidden: !featureFlags.groupon
       },
       {
         path: 'groupon-activity',
@@ -371,6 +366,41 @@ export const asyncRoutes = [
         meta: {
           perms: ['GET /leomall/admin/groupon/listRecord'],
           title: 'app.menu.promotion_groupon_activity',
+          noCache: true
+        },
+        hidden: !featureFlags.groupon
+      }
+    ]
+  },
+
+  {
+    path: '/data',
+    component: Layout,
+    redirect: 'noredirect',
+    alwaysShow: true,
+    name: 'dataManage',
+    meta: {
+      title: 'app.menu.data',
+      icon: 'chart'
+    },
+    children: [
+      {
+        path: 'stat',
+        component: () => import('@/views/stat/index'),
+        name: 'stat',
+        meta: {
+          perms: ['GET /leomall/admin/stat/user', 'GET /leomall/admin/stat/order', 'GET /leomall/admin/stat/goods'],
+          title: 'app.menu.stat',
+          noCache: true
+        }
+      },
+      {
+        path: 'agent',
+        component: () => import('@/views/agent/index'),
+        name: 'agent',
+        meta: {
+          perms: ['GET /leomall/admin/agent/sessions', 'GET /leomall/admin/agent/stats'],
+          title: 'app.menu.agent',
           noCache: true
         }
       }
@@ -385,7 +415,7 @@ export const asyncRoutes = [
     name: 'sysManage',
     meta: {
       title: 'app.menu.sys',
-      icon: 'chart'
+      icon: 'lock'
     },
     children: [
       {
@@ -395,6 +425,16 @@ export const asyncRoutes = [
         meta: {
           perms: ['GET /leomall/admin/admin/list', 'POST /leomall/admin/admin/create', 'POST /leomall/admin/admin/update', 'POST /leomall/admin/admin/delete'],
           title: 'app.menu.sys_admin',
+          noCache: true
+        }
+      },
+      {
+        path: 'role',
+        component: () => import('@/views/sys/role'),
+        name: 'role',
+        meta: {
+          perms: ['GET /leomall/admin/role/list', 'POST /leomall/admin/role/create', 'POST /leomall/admin/role/update', 'POST /leomall/admin/role/delete', 'GET /leomall/admin/role/permissions', 'POST /leomall/admin/role/permissions'],
+          title: 'app.menu.sys_role',
           noCache: true
         }
       },
@@ -418,169 +458,90 @@ export const asyncRoutes = [
           noCache: true
         }
       },
+      // 配置管理收纳为系统管理下的二级分组（无 component，vue-router4 会跳过该层渲染）
       {
-        path: 'role',
-        component: () => import('@/views/sys/role'),
-        name: 'role',
+        path: '/sys/config',
+        alwaysShow: true,
+        name: 'configManage',
         meta: {
-          perms: ['GET /leomall/admin/role/list', 'POST /leomall/admin/role/create', 'POST /leomall/admin/role/update', 'POST /leomall/admin/role/delete', 'GET /leomall/admin/role/permissions', 'POST /leomall/admin/role/permissions'],
-          title: 'app.menu.sys_role',
-          noCache: true
-        }
-      },
-      {
-        path: 'os',
-        component: () => import('@/views/sys/os'),
-        name: 'os',
-        meta: {
-          perms: ['GET /leomall/admin/storage/list', 'POST /leomall/admin/storage/create', 'POST /leomall/admin/storage/update', 'POST /leomall/admin/storage/delete'],
-          title: 'app.menu.sys_os',
-          noCache: true
-        }
+          title: 'app.menu.config',
+          icon: 'edit'
+        },
+        children: [
+          {
+            path: 'mall',
+            component: () => import('@/views/config/mall'),
+            name: 'configMall',
+            meta: {
+              perms: ['GET /leomall/admin/config/mall', 'POST /leomall/admin/config/mall'],
+              title: 'app.menu.config_mall',
+              noCache: true
+            }
+          },
+          {
+            path: 'express',
+            component: () => import('@/views/config/express'),
+            name: 'configExpress',
+            meta: {
+              perms: ['GET /leomall/admin/config/express', 'POST /leomall/admin/config/express'],
+              title: 'app.menu.config_express',
+              noCache: true
+            }
+          },
+          {
+            path: 'order',
+            component: () => import('@/views/config/order'),
+            name: 'configOrder',
+            meta: {
+              perms: ['GET /leomall/admin/config/order', 'POST /leomall/admin/config/order'],
+              title: 'app.menu.config_order',
+              noCache: true
+            }
+          },
+          {
+            path: 'wx',
+            component: () => import('@/views/config/wx'),
+            name: 'configWx',
+            meta: {
+              perms: ['GET /leomall/admin/config/wx', 'POST /leomall/admin/config/wx'],
+              title: 'app.menu.config_wx',
+              noCache: true
+            }
+          },
+          {
+            path: 'os',
+            component: () => import('@/views/sys/os'),
+            name: 'os',
+            meta: {
+              perms: ['GET /leomall/admin/storage/list', 'POST /leomall/admin/storage/create', 'POST /leomall/admin/storage/update', 'POST /leomall/admin/storage/delete'],
+              title: 'app.menu.sys_os',
+              noCache: true
+            }
+          },
+          {
+            path: 'region',
+            component: () => import('@/views/mall/region'),
+            name: 'region',
+            meta: {
+              title: 'app.menu.mall_region',
+              noCache: true
+            }
+          },
+          {
+            path: 'content',
+            component: () => import('@/views/sys/content'),
+            name: 'sysContent',
+            meta: {
+              perms: ['GET /leomall/admin/issue/list', 'GET /leomall/admin/keyword/list'],
+              title: 'app.menu.sys_content',
+              noCache: true
+            }
+          }
+        ]
       }
     ]
   },
 
-  {
-    path: '/config',
-    component: Layout,
-    redirect: 'noredirect',
-    alwaysShow: true,
-    name: 'configManage',
-    meta: {
-      title: 'app.menu.config',
-      icon: 'chart'
-    },
-    children: [
-      {
-        path: 'mall',
-        component: () => import('@/views/config/mall'),
-        name: 'configMall',
-        meta: {
-          perms: ['GET /leomall/admin/config/mall', 'POST /leomall/admin/config/mall'],
-          title: 'app.menu.config_mall',
-          noCache: true
-        }
-      },
-      {
-        path: 'express',
-        component: () => import('@/views/config/express'),
-        name: 'configExpress',
-        meta: {
-          perms: ['GET /leomall/admin/config/express', 'POST /leomall/admin/config/express'],
-          title: 'app.menu.config_express',
-          noCache: true
-        }
-      },
-      {
-        path: 'order',
-        component: () => import('@/views/config/order'),
-        name: 'configOrder',
-        meta: {
-          perms: ['GET /leomall/admin/config/order', 'POST /leomall/admin/config/order'],
-          title: 'app.menu.config_order',
-          noCache: true
-        }
-      },
-      {
-        path: 'wx',
-        component: () => import('@/views/config/wx'),
-        name: 'configWx',
-        meta: {
-          perms: ['GET /leomall/admin/config/wx', 'POST /leomall/admin/config/wx'],
-          title: 'app.menu.config_wx',
-          noCache: true
-        }
-      }
-    ]
-  },
-
-  {
-    path: '/stat',
-    component: Layout,
-    redirect: 'noredirect',
-    alwaysShow: true,
-    name: 'statManage',
-    meta: {
-      title: 'app.menu.stat',
-      icon: 'chart'
-    },
-    children: [
-      {
-        path: 'user',
-        component: () => import('@/views/stat/user'),
-        name: 'statUser',
-        meta: {
-          perms: ['GET /leomall/admin/stat/user'],
-          title: 'app.menu.stat_user',
-          noCache: true
-        }
-      },
-      {
-        path: 'order',
-        component: () => import('@/views/stat/order'),
-        name: 'statOrder',
-        meta: {
-          perms: ['GET /leomall/admin/stat/order'],
-          title: 'app.menu.stat_order',
-          noCache: true
-        }
-      },
-      {
-        path: 'goods',
-        component: () => import('@/views/stat/goods'),
-        name: 'statGoods',
-        meta: {
-          perms: ['GET /leomall/admin/stat/goods'],
-          title: 'app.menu.stat_goods',
-          noCache: true
-        }
-      }
-    ]
-  },
-  {
-    // 阶段2D-4a：vue-router4 顶级 path 必须以 / 开头；子路由 URL 含 ':' 会被当参数解析抛错，
-    // 外链改存 meta.link，由 SidebarItem 渲染 <a>（路由表本身不再注册 URL path）
-    path: '/external-link',
-    component: Layout,
-    redirect: 'noredirect',
-    alwaysShow: true,
-    name: 'externalLink',
-    meta: {
-      title: 'app.menu.external_link',
-      icon: 'link'
-    },
-    children: [
-      {
-        path: 'tencent-cos',
-        meta: { title: 'app.menu.external_link_tencent_cos', icon: 'link', link: 'https://cloud.tencent.com/product/cos' }
-      },
-      {
-        path: 'tencent-sms',
-        meta: { title: 'app.menu.external_link_tencent_sms', icon: 'link', link: 'https://cloud.tencent.com/product/sms' }
-      },
-      {
-        path: 'weixin-pay',
-        meta: { title: 'app.menu.external_link_weixin_pay', icon: 'link', link: 'https://pay.weixin.qq.com/index.php/core/home/login' }
-      },
-      {
-        path: 'weixin-mpkf',
-        meta: { title: 'app.menu.external_link_weixin_mpkf', icon: 'link', link: 'https://mpkf.weixin.qq.com/' }
-      },
-      {
-        path: 'alibaba-oss',
-        meta: { title: 'app.menu.external_link_alibaba_oss', icon: 'link', link: 'https://www.alibabacloud.com/zh/product/oss' }
-      },
-      {
-        path: 'qiniu-kodo',
-        meta: { title: 'app.menu.external_link_qiniu_kodo', icon: 'link', link: 'https://www.qiniu.com/products/kodo' }
-      },
-      {
-        path: 'kdniao-api',
-        meta: { title: 'app.menu.external_link_kdniao_api', icon: 'link', link: 'http://www.kdniao.com/api-track' }
-      }
-    ]
-  },
   {
     path: '/profile',
     component: Layout,
@@ -604,37 +565,49 @@ export const asyncRoutes = [
     hidden: true
   },
 
+  // 旧路径兼容：重构前的收藏级入口重定向到新位置（不进菜单）
+  {
+    path: '/mall',
+    component: Layout,
+    hidden: true,
+    children: [
+      { path: 'order', redirect: '/order/list' },
+      { path: 'aftersale', redirect: '/order/aftersale' },
+      { path: 'category', redirect: '/goods/category' },
+      { path: 'brand', redirect: '/goods/brand' },
+      { path: 'region', redirect: '/sys/config/region' },
+      { path: 'issue', redirect: '/sys/config/content' },
+      { path: 'keyword', redirect: '/sys/config/content?tab=keyword' }
+    ]
+  },
+  {
+    path: '/stat',
+    component: Layout,
+    hidden: true,
+    children: [
+      { path: 'user', redirect: '/data/stat' },
+      { path: 'order', redirect: '/data/stat?tab=order' },
+      { path: 'goods', redirect: '/data/stat?tab=goods' }
+    ]
+  },
   {
     path: '/agent',
     component: Layout,
-    redirect: 'noredirect',
-    alwaysShow: true,
-    name: 'agentManage',
-    meta: {
-      title: 'app.menu.agent',
-      icon: 'dashboard'
-    },
+    hidden: true,
     children: [
-      {
-        path: 'sessions',
-        component: () => import('@/views/agent/sessions'),
-        name: 'agentSessions',
-        meta: {
-          perms: ['GET /leomall/admin/agent/sessions'],
-          title: 'app.menu.agent_sessions',
-          noCache: true
-        }
-      },
-      {
-        path: 'stats',
-        component: () => import('@/views/agent/stats'),
-        name: 'agentStats',
-        meta: {
-          perms: ['GET /leomall/admin/agent/stats'],
-          title: 'app.menu.agent_stats',
-          noCache: true
-        }
-      }
+      { path: 'sessions', redirect: '/data/agent' },
+      { path: 'stats', redirect: '/data/agent?tab=stats' }
+    ]
+  },
+  {
+    path: '/config',
+    component: Layout,
+    hidden: true,
+    children: [
+      { path: 'mall', redirect: '/sys/config/mall' },
+      { path: 'express', redirect: '/sys/config/express' },
+      { path: 'order', redirect: '/sys/config/order' },
+      { path: 'wx', redirect: '/sys/config/wx' }
     ]
   },
 

@@ -1,5 +1,14 @@
 <template>
   <div class="app-container">
+    <!-- P0-3：初始密码登录后强制到本页，这里给出明确原因，避免被误认为页面卡死 -->
+    <el-alert
+      v-if="mustChangePassword"
+      type="warning"
+      :closable="false"
+      show-icon
+      :title="$t('profile_password.tip')"
+      style="max-width: 600px; margin: 0 0 16px 50px;"
+    />
     <el-form ref="dataForm" :rules="rules" :model="dataForm" status-icon label-position="left" label-width="100px" style="width: 400px; margin-left:50px;">
       <el-form-item :label="$t('profile_password.form.old_password')" prop="oldPassword">
         <el-input v-model="dataForm.oldPassword" type="password"/>
@@ -23,6 +32,11 @@ import { changePassword } from '@/api/profile'
 
 export default {
   name: 'ChangePassword',
+  computed: {
+    mustChangePassword() {
+      return this.$store.getters.mustChangePassword
+    }
+  },
   data() {
     var validatePass = (rule, value, callback) => {
       if (value === '') {
@@ -78,16 +92,17 @@ export default {
           return
         }
         changePassword(this.dataForm).then(response => {
-          // P0-3：初始密码已修改，解除强制跳转
-          sessionStorage.removeItem('mustChangePassword')
+          // P0-3：改密成功 → 解除强制跳转标记，并回到首页，避免停在改密页被误认为"没生效"
+          this.$store.commit('SET_MUST_CHANGE_PASSWORD', false)
           this.$notify.success({
             title: '成功',
             message: '修改密码成功'
           })
+          this.$router.replace('/')
         }).catch(response => {
           this.$notify.error({
             title: '失败',
-            message: response.data.errmsg
+            message: (response && response.data && response.data.errmsg) || '修改密码失败'
           })
         })
       })

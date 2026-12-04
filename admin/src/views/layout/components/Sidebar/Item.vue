@@ -6,12 +6,20 @@ import SvgIcon from '@/components/SvgIcon'
 
 export default {
   name: 'MenuItem',
+  inject: {
+    // Sidebar/index.vue 提供的待办计数（key → number），无提供者时为空对象
+    menuBadges: { default: () => ({}) }
+  },
   props: {
     icon: {
       type: String,
       default: ''
     },
     title: {
+      type: String,
+      default: ''
+    },
+    badge: {
       type: String,
       default: ''
     }
@@ -23,6 +31,10 @@ export default {
     }
     if (this.title) {
       vnodes.push(h('span', {}, this.title))
+    }
+    const count = this.badge ? this.menuBadges[this.badge] : 0
+    if (count > 0) {
+      vnodes.push(h('span', { class: 'menu-badge' }, count > 99 ? '99+' : String(count)))
     }
     return vnodes
   }

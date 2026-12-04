@@ -3,13 +3,15 @@
     <template v-if="hasOneShowingChild(item.children,item) && (!onlyOneChild.children||onlyOneChild.noShowingChildren)&&!item.alwaysShow">
       <app-link v-if="onlyOneChild.meta" :to="resolvePath(linkOf(onlyOneChild))">
         <el-menu-item :index="resolvePath(linkOf(onlyOneChild))" :class="{'submenu-title-noDropdown':!isNest}">
-          <item :icon="onlyOneChild.meta.icon||(item.meta&&item.meta.icon)" :title="$t(onlyOneChild.meta.title)" />
+          <item :icon="onlyOneChild.meta.icon||(item.meta&&item.meta.icon)" :title="$t(onlyOneChild.meta.title)" :badge="onlyOneChild.meta.badge" />
+          <!-- 折叠态 hover tooltip 文案（Element Plus 取 title slot；仅折叠根菜单的顶级项提供，展开态/弹出子菜单不渲染避免重复） -->
+          <template v-if="isCollapse && !isNest" #title>{{ $t(onlyOneChild.meta.title) }}</template>
         </el-menu-item>
       </app-link>
     </template>
     <el-sub-menu v-else ref="subMenu" :index="resolvePath(item.path)" popper-append-to-body>
       <template #title>
-        <item v-if="item.meta" :icon="item.meta && item.meta.icon" :title="$t(item.meta.title)" />
+        <item v-if="item.meta" :icon="item.meta && item.meta.icon" :title="$t(item.meta.title)" :badge="item.meta.badge" />
       </template>
       <sidebar-item
         v-for="child in item.children"
@@ -26,6 +28,7 @@
 <script>
 import { resolve } from '@/utils/route-path'
 import { isExternal } from '@/utils/validate'
+import { mapGetters } from 'vuex'
 import Item from './Item'
 import AppLink from './Link'
 import FixiOSBug from './FixiOSBug'
@@ -54,6 +57,12 @@ export default {
     // TODO: refactor with render function
     this.onlyOneChild = null
     return {}
+  },
+  computed: {
+    ...mapGetters(['sidebar']),
+    isCollapse() {
+      return !this.sidebar.opened
+    }
   },
   methods: {
     hasOneShowingChild(children = [], parent) {

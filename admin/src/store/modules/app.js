@@ -6,7 +6,8 @@ const normalizeSize = s => ({ medium: 'default', mini: 'small' }[s] || (['defaul
 const app = {
   state: {
     sidebar: {
-      opened: !+Cookies.get('sidebarStatus'),
+      // 2026-12 导航重构：cookie key 升版，让旧「折叠」偏好一次性重置为默认展开
+      opened: !+Cookies.get('sidebarStatusV2'),
       withoutAnimation: false
     },
     device: 'desktop',
@@ -16,15 +17,15 @@ const app = {
   mutations: {
     TOGGLE_SIDEBAR: state => {
       if (state.sidebar.opened) {
-        Cookies.set('sidebarStatus', 1)
+        Cookies.set('sidebarStatusV2', 1)
       } else {
-        Cookies.set('sidebarStatus', 0)
+        Cookies.set('sidebarStatusV2', 0)
       }
       state.sidebar.opened = !state.sidebar.opened
       state.sidebar.withoutAnimation = false
     },
     CLOSE_SIDEBAR: (state, withoutAnimation) => {
-      Cookies.set('sidebarStatus', 1)
+      Cookies.set('sidebarStatusV2', 1)
       state.sidebar.opened = false
       state.sidebar.withoutAnimation = withoutAnimation
     },

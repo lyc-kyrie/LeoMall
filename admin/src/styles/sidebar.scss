@@ -49,13 +49,7 @@
         width: 28px;
         height: 28px;
         border-radius: 8px;
-        background: $blue;
-        color: #fff;
-        font-size: 14px;
-        font-weight: 700;
-        display: flex;
-        align-items: center;
-        justify-content: center;
+        object-fit: contain;
         flex: none;
       }
       .sidebar-logo-text {
@@ -106,6 +100,26 @@
         background-color: $menuHover !important;
         color: $menuActiveText;
       }
+    }
+
+    // 待办计数徽标（订单/售后）
+    .menu-badge {
+      margin-left: auto;
+      min-width: 18px;
+      height: 18px;
+      line-height: 18px;
+      padding: 0 5px;
+      border-radius: 9px;
+      background: $red;
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+      text-align: center;
+      flex: none;
+    }
+
+    .el-sub-menu__title .menu-badge {
+      margin-right: 18px; // 避让右侧展开箭头
     }
 
     .el-menu-item.is-active {
@@ -160,17 +174,29 @@
       padding: 0 !important;
       position: relative;
 
-      .el-tooltip {
+      // Element Plus 折叠态不会自动隐藏 menu-item 默认插槽里的文字 span，手动收起防溢出
+      // （提供 title slot 时 EP 会包一层 .el-menu-tooltip__trigger，故用后代选择器）
+      span {
+        height: 0;
+        width: 0;
+        overflow: hidden;
+        visibility: hidden;
+        display: inline-block;
+      }
+
+      .el-menu-tooltip__trigger {
         padding: 0 !important;
+        width: 100%;
+      }
 
-        .svg-icon {
-          margin-left: 20px;
-        }
+      .svg-icon {
+        margin-left: 20px;
+        margin-right: 0;
+      }
 
-        .sub-el-icon {
-          margin-right: 12px;
-          margin-left: -2px;
-        }
+      .sub-el-icon {
+        margin-right: 12px;
+        margin-left: -2px;
       }
     }
 
@@ -253,6 +279,22 @@
       margin-right: 12px;
       margin-left: -2px;
     }
+  }
+
+  // 折叠态弹出菜单里同样显示待办徽标
+  .menu-badge {
+    margin-left: auto;
+    min-width: 18px;
+    height: 18px;
+    line-height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: $red;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 600;
+    text-align: center;
+    flex: none;
   }
 
   .nest-menu .el-sub-menu > .el-sub-menu__title,

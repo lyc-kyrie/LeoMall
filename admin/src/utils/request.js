@@ -11,6 +11,9 @@ const service = axios.create({
   timeout: 5000 // request timeout
 })
 
+// P0-3：608 会成批出现（多个页面/轮询同时被拒），做 3s 节流避免刷屏
+let lastPasswordChangeWarningAt = 0
+
 // request interceptor
 service.interceptors.request.use(
   config => {
@@ -73,6 +76,18 @@ service.interceptors.response.use(
         type: 'error'
       })
       return Promise.reject('error')
+    } else if (res.errno === 608) {
+      // P0-3：初始弱口令未修改，服务端拒绝业务接口（路由守卫已跳改密页，这里只做提示）
+      const now = Date.now()
+      if (now - lastPasswordChangeWarningAt > 3000) {
+        lastPasswordChangeWarningAt = now
+        Message({
+          message: '当前账号仍在使用初始密码，请先修改密码',
+          type: 'warning',
+          duration: 5 * 1000
+        })
+      }
+      return Promise.reject(response)
     } else if (res.errno !== 0) {
       // 非5xx的错误属于业务错误，留给具体页面处理
       return Promise.reject(response)
