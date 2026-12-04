@@ -102,3 +102,9 @@ jmeter/*.csv
 jmeter/*.txt
 jmeter/*.json
 jmeter/*.class
+
+### jmeter 运行目录（含打好的 jar、jtl 结果与日志，单 jar 近 100MB）###
+jmeter/run/
+
+### 代码图谱产物（graphify 生成，体积大，按需重建）###
+graphify-out/
