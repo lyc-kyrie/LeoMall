@@ -1,3 +1,6 @@
+// 旧版是靠 @import 继承上层作用域拿到 $border-color，改成模块化后需显式加载变量表
+@use "../var" as *;
+
 @mixin one-border($direction: bottom){
 	position: relative;
 

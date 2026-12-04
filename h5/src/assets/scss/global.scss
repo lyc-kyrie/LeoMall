@@ -1,7 +1,6 @@
-@import "./var";
-@import "mixin";
-
-@import "./common";
+// _var / _mixin 已由 vite additionalData 以 @use ... as * 注入到本文件，
+// 这里只需把 common 作为模块引入（其 CSS 只输出一次）
+@use "./common";
 
 * {
 	box-sizing: border-box;

@@ -92,8 +92,7 @@ export default {
 </script>
 
 <style lang="scss" scoped>
-@import '../../../../assets/scss/var';
-@import '../../../../assets/scss/mixin';
+// _var / _mixin 由 vite additionalData 统一注入，无需逐个 @import（已迁移到 @use 模块体系）
 .bottom_btn {
   padding: 30px 15px 0 15px;
 }

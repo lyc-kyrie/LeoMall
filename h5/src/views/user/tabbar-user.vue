@@ -1,6 +1,6 @@
 <template>
   <div class="tabbar-user">
-    <user-header :isLogin="isLogin"/>
+    <user-header/>
     <order-group/>
     <coupon-group/>
     <user-module/>
@@ -14,23 +14,9 @@ import couponGroup from './tabbar-user-coupon';
 import userModule from './tabbar-user-module';
 
 export default {
+  // 「我的」页只对已登录用户开放（路由守卫默认拒绝），
+  // 所以这里不需要再算 isLogin —— 改造前的匿名分支是永远走不到的死代码。
   name: 'tabbar-user',
-  data() {
-    return {
-      isLogin: false
-    };
-  },
-
-  activated() {
-    this.getLoginStatus();
-  },
-
-  methods: {
-    getLoginStatus() {
-      this.isLogin =
-        !!localStorage.getItem('Authorization');
-    }
-  },
 
   components: {
     [userHeader.name]: userHeader,

@@ -53,6 +53,7 @@
 // 阶段2D-3：圆角卡 + 品牌红内联 SVG 四宫格（规避图标字体缺码位）+ 红角标
 import { Cell } from 'vant';
 import { userIndex } from '@/api/api';
+import { isLoggedIn } from '@/utils/login-state';
 
 export default {
   name: 'order-group',
@@ -67,8 +68,8 @@ export default {
   },
   methods: {
     init() {
-      // 匿名不请求：避免 501 全局 toast + 跳登录
-      if (!localStorage.getItem('Authorization')) return;
+      // 匿名不请求：避免 501 全局 toast + 跳登录（判定统一走 login-state）
+      if (!isLoggedIn()) return;
       userIndex().then(res => {
         this.order = res.data.data.order;
       });

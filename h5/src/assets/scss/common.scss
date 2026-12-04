@@ -1,3 +1,7 @@
+// 被 global.scss 以 @use 加载，拿不到 vite additionalData 的注入，需显式声明依赖
+@use "./var" as *;
+@use "./mixin" as *;
+
 .red{
 	color: $red;
 }

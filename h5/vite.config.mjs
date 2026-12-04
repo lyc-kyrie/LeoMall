@@ -9,6 +9,17 @@ function resolve(dir = '') {
   return path.join(__dirname, './src', dir);
 }
 
+// H5 与后端保持同源：dev / preview 都由 vite 把 /leomall/wx 反代到 8080，并剥离浏览器 Origin。
+// 后端 CORS 白名单默认空（P1-1），跨域请求会被拒；同源转发从根上不需要 CORS。
+const apiProxy = {
+  '/leomall/wx': {
+    target: 'http://localhost:8080',
+    configure(proxy) {
+      proxy.on('proxyReq', proxyReq => proxyReq.removeHeader('origin'));
+    }
+  }
+};
+
 // 阶段2D-1：vue-cli3/webpack4 → Vite5（Vue3 + Vant4）
 export default defineConfig({
   base: './',
@@ -26,20 +37,18 @@ export default defineConfig({
   server: {
     // 九键输入法的 「mall」= 「6255」
     port: 6255,
-    proxy: {
-      '/leomall/wx': {
-        target: 'http://localhost:8080',
-        // 同源转发：剥离浏览器 Origin，避免后端 CORS 白名单（P1-1 默认空）
-        // 把 dev 代理误判为跨域而 403 Invalid CORS request（随 2fce919 修复随迁）
-        configure(proxy) {
-          proxy.on('proxyReq', proxyReq => proxyReq.removeHeader('origin'));
-        }
-      }
-    }
+    proxy: apiProxy
+  },
+  preview: {
+    // npm run preview 预览打包产物时同样需要反代，否则 /leomall/wx 会 404
+    port: 6255,
+    proxy: apiProxy
   },
   css: {
     preprocessorOptions: {
       scss: {
+        // Sass 已弃用 legacy JS API（Deprecation Warning [legacy-js-api]），显式切到 modern-compiler API
+        api: 'modern-compiler',
         additionalData(source, filename) {
           const f = filename.replace(/\\/g, '/');
           if (f.endsWith('_var.scss') || f.endsWith('_mixin.scss')) return source;

@@ -39,6 +39,7 @@
 <script>
 import { seckillList, seckillClaim, seckillResult } from '@/api/api';
 import { Button, Tag, Empty, showSuccessToast, showFailToast, showToast, showDialog } from 'vant';
+import { redirectToLogin } from '@/utils/login-state';
 
 // 轮询间隔与上限：1s × 15 次；超限提示用户稍后到「我的优惠券」查看
 const POLL_INTERVAL_MS = 1000;
@@ -106,6 +107,13 @@ export default {
         this.pollResult(item.couponId, claimId, 0);
       }).catch(err => {
         this.claimingId = null;
+        // 501 = 未登录 / 登录失效。本请求带 silentError（避免 429 限流被误报成登录超时），
+        // 拦截器不会统一跳转，所以必须在这里显式回登录页——否则用户只看到一句"请登录"却停在本页，
+        // 反复点击形成"点了没反应"的死循环观感。
+        if (err && err.data && err.data.errno === 501) {
+          redirectToLogin('登录状态已失效，请重新登录后再抢');
+          return;
+        }
         showFailToast(this.extractErrMsg(err) || '抢购失败，请稍后再试');
       });
     },

@@ -25,7 +25,7 @@ export default [
       keepAlive: true,
       login: true,
       showHeader:false,
-      title:"购物车"
+      title:"我的"
     },
     components: { default: tab_user, tabbar: Tabbar }
   },

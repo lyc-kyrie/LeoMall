@@ -16,13 +16,8 @@ import { getLocalStorage } from '@/utils/local-storage';
 export default {
   name: 'user-header',
 
-  props: {
-    isLogin: {
-      type: Boolean,
-      default: false
-    }
-  },
-
+  // 改造前这里有个 isLogin prop，但组件内部从未使用（显示逻辑走 localStorage 的
+  // avatar / nickName）。既然「我的」页已只对登录用户开放，这个死 prop 一并删掉。
   data() {
     return {
       nickName: '昵称',

@@ -113,7 +113,7 @@ export default {
 
 
 <style lang="scss" scoped>
-@import '../../../assets/scss/mixin';
+// _var / _mixin 由 vite additionalData 统一注入，无需逐个 @import（已迁移到 @use 模块体系）
 
 .register_submit {
   padding-top: 40px;

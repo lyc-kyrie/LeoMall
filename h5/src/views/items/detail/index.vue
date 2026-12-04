@@ -101,6 +101,8 @@ import { goodsDetail, cartGoodsCount, collectAddOrDelete, cartAdd, cartFastAdd }
 
 import { Swipe, SwipeItem, ActionBar, ActionBarButton, ActionBarIcon, Popup, showToast } from 'vant';
 import { setLocalStorage } from '@/utils/local-storage';
+// 登录态判定统一走 login-state，不在这里直读 localStorage（口径不一致会导致漏判）
+import { isLoggedIn } from '@/utils/login-state';
 import popupProps from './popup-props';
 import _ from 'lodash';
 
@@ -110,7 +112,7 @@ export default {
   },
 
   data() {
-    const isLogin = !!localStorage.getItem('Authorization');
+    const isLogin = isLoggedIn();
 
     return {
       isLogin,

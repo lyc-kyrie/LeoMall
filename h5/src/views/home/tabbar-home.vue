@@ -29,21 +29,24 @@
       </div>
     </div>
 
-    <div class="sec_head">
+    <div class="sec_head"
+         v-if="(shopInfos.couponList && shopInfos.couponList.length) || seckillCoupon">
       <span class="sec_title">优惠券</span>
     </div>
-    <div class="ticket_row">
+    <div class="ticket_row"
+         v-if="(shopInfos.couponList && shopInfos.couponList.length) || seckillCoupon">
       <div class="ticket"
            v-for="(coupon,index) in shopInfos.couponList"
            :key="index"
-           @click="getCoupon(coupon.id)">
+           :class="{ 'ticket--claimed': coupon.claimed }"
+           @click="getCoupon(coupon)">
         <div class="ticket_amount"><span class="cur">¥</span>{{coupon.discount}}</div>
         <div class="ticket_body">
           <div class="ticket_name">{{coupon.name}}</div>
           <div class="ticket_desc">{{coupon.desc}} · {{coupon.tag}}</div>
           <div class="ticket_desc">有效期 {{coupon.days}} 天</div>
         </div>
-        <div class="ticket_btn">领取</div>
+        <div class="ticket_btn" :class="{ 'ticket_btn--claimed': coupon.claimed }">{{ coupon.claimed ? '已领取' : '领取' }}</div>
       </div>
 
       <!-- 秒杀券：限量，只能走秒杀页抢购，点击直接跳转会抢，不在此处直领 -->
@@ -156,7 +159,7 @@ import { getHome, goodsCategory, couponReceive, seckillList } from '@/api/api';
 import scrollFixed from '@/mixin/scroll-fixed';
 import _ from 'lodash';
 
-import { Swipe, SwipeItem, Search, Tag, showSuccessToast } from 'vant';
+import { Swipe, SwipeItem, Search, Tag, showToast, showSuccessToast, showFailToast } from 'vant';
 
 export default {
   name: 'tabbar-home',
@@ -193,10 +196,35 @@ export default {
     goTopic(id) {
       return `#/items/topic/${id}`;
     },
-    getCoupon(id) {
-      couponReceive({ couponId: id }).then(res => {
-        showSuccessToast('领取成功');
-      });
+    getCoupon(coupon) {
+      // 已领取的券置灰：点击只给提示，不再发请求（服务端仍会兜底返回 740）
+      if (coupon.claimed) {
+        showToast('该优惠券已领取，可在「我的-优惠券」查看');
+        return;
+      }
+      couponReceive({ couponId: coupon.id })
+        .then(() => {
+          // 本地即时置灰，避免重复点击；刷新后由后端 claimed 标记保持一致
+          coupon.claimed = true;
+          showSuccessToast('领取成功');
+        })
+        .catch(err => {
+          // 业务错误时拦截器 reject 的是完整 axios response：err.data = { errno, errmsg }
+          const body = err && err.data;
+          if (!body) {
+            // 拦截器对 501/502/401/402 和网络错误已自行弹窗，reject 的是 'error' 字符串，这里不重复提示
+            return;
+          }
+          if (body.errno === 740) {
+            // 740 同时覆盖「已领完」和「已领取过」，用后端文案区分
+            if (/领取过/.test(body.errmsg || '')) {
+              coupon.claimed = true;
+            }
+            showFailToast(body.errmsg || '该优惠券您已经领取过了');
+            return;
+          }
+          showFailToast(body.errmsg || '领取失败，请稍后重试');
+        });
     },
     changeTabbar(o) {
       goodsCategory({ id: o.id }).then(res => {
@@ -323,7 +351,9 @@ export default {
   position: relative;
   display: flex;
   align-items: center;
-  min-width: 250px;
+  // 固定券宽：原来用 min-width，卡片宽度会被 desc 文案撑开，只剩一张券时几乎占满整行
+  flex: 0 0 280px;
+  width: 280px;
   background: var(--card);
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-1);
@@ -379,6 +409,16 @@ export default {
     background: var(--brand);
     color: #fff;
     font-size: 12px;
+  }
+
+  // 已领取：整张券降饱和置灰，按钮变中性色，点击不再发请求
+  &.ticket--claimed {
+    opacity: 0.55;
+    filter: grayscale(1);
+    cursor: default;
+    .ticket_btn {
+      background: var(--text-3);
+    }
   }
 
   &.ticket--seckill {
