@@ -7,6 +7,12 @@
 三期增量：品类知识库 collection、Context 工程（压缩阈值/结果截断/Token 预算）、工具超时与熔断、CORS。
 四期增量：模型回退与网关配额闸门（并发上限/请求间隔/重试次数）。
 可选能力全部按"空值即关闭/降级"设计，保证零外部依赖也能启动。
+
+【在全链路里的关键配置】
+    LLM_API_KEY       → 没有就自动进 local_fallback（server.py 的降级分支由它决定）
+    INTERNAL_API_TOKEN → 与 Java 的 LEOMALL_AGENT_INTERNAL_TOKEN 必须一致
+    HOST              → 未配 token 时只允许 127.0.0.1（lifespan 里自检）
+    CATALOG_REFRESH_SECONDS → 商品快照热加载周期
 """
 from __future__ import annotations
 
@@ -20,13 +26,15 @@ from dotenv import load_dotenv
 # 项目根目录（leomall-agent/）
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
+# 启动即加载 .env（已被环境变量覆盖时 load_dotenv 不会反向覆盖，符合 12-factor 习惯）
 load_dotenv(PROJECT_ROOT / ".env")
 
 
 @dataclass(frozen=True)
 class Settings:
+    """不可变的配置对象：全进程共享一份，便于测试注入与环境切换。"""
     llm_base_url: str
-    llm_api_key: str = field(repr=False)
+    llm_api_key: str = field(repr=False)   # repr=False：日志/异常里不打印密钥
     llm_model: str
     port: int
     log_level: str
@@ -102,9 +110,11 @@ class Settings:
 
 
 def load_settings() -> Settings:
+    """读环境变量并构造 Settings（唯一允许读 os.environ 的地方）。"""
     # 新增可选配置一律带默认值，避免同样的修改成本反复发生。
     llm_base_url = os.getenv("LLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
     llm_api_key = os.getenv("LLM_API_KEY", "")
+    # 显式开关：LOCAL_FALLBACK=1 可强制降级（评测/离线演示用）
     local_fallback = os.getenv("LOCAL_FALLBACK", "0") not in ("0", "false", "False")
     if not llm_api_key and not local_fallback:
         # 没有 LLM 密钥时不再直接拒绝启动：自动切到「本地确定性推荐」，
@@ -127,6 +137,7 @@ def load_settings() -> Settings:
         embedding_api_key=os.getenv("EMBEDDING_API_KEY", llm_api_key),
         embedding_model=os.getenv("EMBEDDING_MODEL", "text-embedding-v4"),
         embedding_dim=int(os.getenv("EMBEDDING_DIM", "1024")),
+        # 空 qdrant_url = 本地内嵌模式（数据存在 DATA_DIR/qdrant），部署时再指向服务端
         qdrant_url=os.getenv("QDRANT_URL", ""),
         qdrant_collection=os.getenv("QDRANT_COLLECTION", "leomall_products"),
         reranker_base_url=os.getenv("RERANKER_BASE_URL", ""),
@@ -140,6 +151,7 @@ def load_settings() -> Settings:
         reply_token_budget=int(os.getenv("REPLY_TOKEN_BUDGET", "0")),
         tool_failure_threshold=int(os.getenv("TOOL_FAILURE_THRESHOLD", "3")),
         tool_circuit_reset_seconds=float(os.getenv("TOOL_CIRCUIT_RESET_SECONDS", "60")),
+        # 多域名用逗号分隔，空项过滤掉（避免 [""] 这种非法 origin）
         cors_origins=[
             origin.strip()
             for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
@@ -159,6 +171,7 @@ def load_settings() -> Settings:
             or f"sqlite+aiosqlite:///{data_dir / 'leomall.db'}"
         ),
         redis_url=os.getenv("REDIS_URL", ""),
+        # 布尔开关统一按 "0/false/False" 判否，其余任何值都算开
         semantic_cache_enabled=os.getenv("SEMANTIC_CACHE_ENABLED", "1") not in ("0", "false", "False"),
         semantic_cache_threshold=float(os.getenv("SEMANTIC_CACHE_THRESHOLD", "0.95")),
         queue_enabled=os.getenv("QUEUE_ENABLED", "1") not in ("0", "false", "False"),

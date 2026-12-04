@@ -14,6 +14,10 @@
        避免把买家可见的正常措辞误伤。
 
 判据只有一条：**脱敏对象必须是买家侧无需知道、且泄露有害的东西**。
+
+【在全链路里的位置】
+    orchestrator._guard_final_text → audit_output → 命中则替换为 [已脱敏] 并继续下发。
+    注意它是「改写」而非「拦截」：SSE 的 final 事件里就是脱敏后的文本。
 """
 from __future__ import annotations
 
@@ -44,6 +48,7 @@ SENSITIVE_PATTERNS: list[str] = [
     r"\b(?:" + "|".join(_INTERNAL_TOOLS) + r")\b",
 ]
 
+# 预编译：审核在每轮回复都会跑，避免重复编译
 _compiled = [re.compile(pattern) for pattern in SENSITIVE_PATTERNS]
 
 
@@ -53,6 +58,9 @@ def audit_output(text: str) -> tuple[bool, str]:
     Returns:
         (是否安全, 处理后的文本)。安全 = 未命中任何敏感模式；
         命中时文本已就地脱敏，可直接下发。
+
+    实现细节：逐条正则 subn —— count 为替换次数，
+    只要有一条命中就把 safe 置 False（但继续跑完其余规则，做全量脱敏）。
     """
     if not text:
         return True, text

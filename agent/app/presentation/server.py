@@ -17,6 +17,12 @@
 
 同步接口为什么保留：13 case 评测脚本与前端都依赖它直接返回 final_text，
 改成纯异步会一次性搞挂回归与前端。削峰由 worker 并发度保证，与接口形态无关。
+
+【在全链路里的位置】
+    Spring Boot（AgentGateway） → 本文件（HTTP 层） → orchestrator（业务编排） → 模型/工具
+    本文件只做「HTTP 入口 + 鉴权 + 事件转 SSE」，不写业务逻辑：
+      - token 流：订阅事件总线拿到 token.delta，原样转成 SSE 的 delta 事件；
+      - 商品卡：收集 tool.result 里的 hits，去重排序后放进 final 的 recommendations。
 """
 from __future__ import annotations
 
@@ -48,10 +54,12 @@ from app.presentation.dto import (
     SubmitIntentResponse,
 )
 
+# 全局日志：uvicorn 下也能看到业务日志；格式里带时间/级别/logger 名，便于 grep
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
 logger = logging.getLogger(__name__)
 
+# ---------- 幂等相关常量 ----------
 # 幂等键有效期：同一会话同一句话在此窗口内重复提交视为重复请求
 _IDEMPOTENCY_TTL_SECONDS = 600
 # 轮数计数器存活时长：比幂等窗口长得多，让一整段会话都能被正确分类
@@ -63,27 +71,30 @@ _TURN_COUNTER_TTL_SECONDS = 86400
 # 指纹做结果缓存：窗口内已完成的重复请求直接返回原结果，不再执行；
 # 处理中的并发重复返回 409。单进程内存实现，多副本部署请启用 Redis 队列。
 _SYNC_IDEM_TTL_SECONDS = 30
-_sync_idem_lock = asyncio.Lock()
-_sync_idem_done: dict[str, tuple[float, dict]] = {}
-_sync_idem_pending: set[str] = set()
+_sync_idem_lock = asyncio.Lock()                 # 保护下面两个结构（asyncio 单线程也需要，因为 await 会切换）
+_sync_idem_done: dict[str, tuple[float, dict]] = {}  # fp -> (过期时刻, 已完成结果)
+_sync_idem_pending: set[str] = set()             # 正在处理的 fp（用于 409 与并发去重）
 
 
 def _intent_fingerprint(session_id: str, raw_query: str) -> str:
+    """幂等指纹：会话 + 原句的 sha256 前 32 位。同一句重复问才算重复，换句话不算。"""
     return hashlib.sha256(f"{session_id}\n{raw_query}".encode()).hexdigest()[:32]
 
 
 async def _sync_idem_begin(fp: str) -> tuple[bool, Optional[dict]]:
     """返回 (是否命中缓存, 缓存结果)。未命中则登记为处理中，取得执行权。"""
-    now = time.monotonic()
+    now = time.monotonic()  # 单调时钟，不受系统时间调整影响
     async with _sync_idem_lock:
+        # 顺手清理过期条目（惰性 GC，避免字典无限增长）
         for key in [k for k, (exp, _) in _sync_idem_done.items() if exp <= now]:
             _sync_idem_done.pop(key, None)
         hit = _sync_idem_done.get(fp)
         if hit is not None:
             return True, hit[1]
         if fp in _sync_idem_pending:
+            # 同一句正在跑：409，让调用方别重复等
             raise HTTPException(status_code=409, detail="相同请求正在处理中，请勿重复提交")
-        _sync_idem_pending.add(fp)
+        _sync_idem_pending.add(fp)  # 抢占执行权
     return False, None
 
 
@@ -97,6 +108,8 @@ async def _sync_idem_finish(fp: str, result: Optional[dict]) -> None:
 
 # ---- leomall 集成：内部鉴权 / 推荐结果提取 / 本地确定性降级 ----
 
+# ---------- 本地降级模式（无 LLM_API_KEY 时启用）的极简 NLU ----------
+# 预算抽取：覆盖「预算300元」「300元以内」「300块能买啥」等常见说法
 _BUDGET_PATTERNS = (
     r"(?:预算|不超过|不高于|低于|少于|控制在)\s*(\d+(?:\.\d+)?)\s*(?:元|块|块钱|rmb)?",
     r"(\d+(?:\.\d+)?)\s*(?:元|块|块钱)\s*(?:以内|以下|之内|内|左右|预算)",
@@ -105,7 +118,10 @@ _BUDGET_PATTERNS = (
 
 
 def _parse_budget(raw_query: str) -> Optional[float]:
-    """从自然语言里抽出预算上限（人民币元），抽不到返回 None。"""
+    """从自然语言里抽出预算上限（人民币元），抽不到返回 None。
+
+    第三条限制 (0 < value < 1_000_000) 是防呆：避免把「1999年」之类的数字当成预算。
+    """
     for pattern in _BUDGET_PATTERNS:
         match = re.search(pattern, raw_query, flags=re.I)
         if match:
@@ -134,7 +150,11 @@ _QUERY_SYNONYMS = (
 
 
 def _expand_query(raw_query: str) -> str:
-    """去掉预算短语，补上常见购物意图的同义词，供关键词降级召回使用。"""
+    """去掉预算短语，补上常见购物意图的同义词，供关键词降级召回使用。
+
+    例：「200元以内的床品」→「床品 四件套 被 枕 床单」
+    预算本身不进 query，而是作为 price_max_major 硬约束传给检索（见 _local_recommend）。
+    """
     cleaned = re.sub(
         r"(?:预算|不超过|不高于|低于|少于|控制在)?\s*\d+(?:\.\d+)?\s*(?:元|块|块钱)?\s*"
         r"(?:以内|以下|之内|内|左右|能买|可以买|搞定)?",
@@ -142,6 +162,7 @@ def _expand_query(raw_query: str) -> str:
         raw_query,
     )
     extras = [words for keyword, words in _QUERY_SYNONYMS if keyword in raw_query]
+    # 原句可能被清成空串（如只问「200元以内」），此时退回原句
     return " ".join([cleaned.strip(), *extras]).strip() or raw_query
 
 
@@ -150,21 +171,23 @@ def _to_recommendations(hits: list[dict], limit: int = 4) -> list[Recommendation
 
     上限 4（产品决策 2026-11-25）：多次检索的 hits 会合并，
     不截断会把探索性检索的无关候选也推给买家。
+    这是「第 2 道钳制」（第 1 道在工具的 top_k、第 3 道在 AgentGateway、第 4 道在前端）。
     """
-    best: dict[int, dict] = {}
+    best: dict[int, dict] = {}  # goods_id -> 该商品分数最高的一次命中
     for hit in hits:
         try:
             goods_id = int(hit["goods_id"])
         except (KeyError, TypeError, ValueError):
-            continue
+            continue  # 脏数据跳过，不要让一条坏 hit 影响整轮
         current = best.get(goods_id)
+        # 同一商品被多轮检索命中时保留分数更高的那条（分数用于排序，也用于后台分析）
         if current is None or float(hit.get("score") or 0) > float(current.get("score") or 0):
             best[goods_id] = hit
     ordered = sorted(best.values(), key=lambda h: float(h.get("score") or 0), reverse=True)
     return [
         RecommendationItem(
             goods_id=int(h["goods_id"]),
-            rank=index + 1,
+            rank=index + 1,                       # 1-based 位次，重新排一遍
             score=round(float(h.get("score") or 0), 4),
             name=str(h.get("name") or ""),
             brief=str(h.get("brief") or ""),
@@ -173,20 +196,27 @@ def _to_recommendations(hits: list[dict], limit: int = 4) -> list[Recommendation
             counter_price=float(h.get("counter_price") or 0),
             category_name=str(h.get("category_name") or ""),
         )
-        for index, h in enumerate(ordered[:limit])
+        for index, h in enumerate(ordered[:limit])  # 截断 4 条
     ]
 
 
 async def _collect_hits(c: Container, session_id: str, awaitable) -> tuple[str, list[dict]]:
-    """跑一轮 Agent，同时收集本轮 product_search_tool 产生的商品卡事件。"""
+    """跑一轮 Agent，同时收集本轮 product_search_tool 产生的商品卡事件。
+
+    这是「商品卡走事件、不走模型文本」的具体实现：
+      先订阅会话事件 → 等 Agent 跑完 → 把队列里残留的 tool.result 全捞出来。
+    注意必须在 await 之后 drain：处理期间事件会堆在队列里，不会阻塞 Agent。
+    """
     queue = c.bus.subscribe(session_id)
     try:
         result = await awaitable
+        # handle_intent 正常返回 AgentResult（有 final_text）；兜底兼容纯字符串返回值
         final_text = result.final_text if hasattr(result, "final_text") else str(result)
         hits: list[dict] = []
         while not queue.empty():
             event = queue.get_nowait()
             payload = event.payload if hasattr(event, "payload") else None
+            # 只认真实检索工具的事件；类别洞察/记忆工具不产商品卡
             if (
                 getattr(event, "type", "") == "tool.result"
                 and isinstance(payload, dict)
@@ -196,6 +226,7 @@ async def _collect_hits(c: Container, session_id: str, awaitable) -> tuple[str, 
                 hits.extend(payload["hits"])
         return final_text, hits
     finally:
+        # 必须退订：否则同一 session 的队列会一直堆积到内存里
         c.bus.unsubscribe(session_id, queue)
 
 
@@ -204,12 +235,13 @@ async def _local_recommend(c: Container, raw_query: str) -> tuple[str, list[dict
 
     保证 leomall 集成在零外部密钥条件下也能端到端跑通与验收。
     正式环境配置 LLM_API_KEY 后会自动走完整 Agent 链路。
+    返回 (回复文案, hits, 召回策略)，由调用方组装成 SubmitIntentResponse（model=local-fallback / degraded=True）。
     """
     budget = _parse_budget(raw_query)
     spec = ProductSearchSpec(
-        normalized_query=_expand_query(raw_query),
-        top_k=4,
-        price_max_major=budget,
+        normalized_query=_expand_query(raw_query),  # 口语 → 商品词
+        top_k=4,                                   # 上限 4（与全局产品决策一致）
+        price_max_major=budget,                    # 预算作为硬约束，单位「元」
     )
     result = await c.catalog_search.execute(spec)
     hits: list[dict] = list(result["hits"])
@@ -221,11 +253,12 @@ async def _local_recommend(c: Container, raw_query: str) -> tuple[str, list[dict
             p for p in products
             if p.is_on_sale and (budget is None or p.retail_price <= budget)
         ]
+        # 排序键：热卖 > 新品 > sort_order 越小越靠前（-p.sort_order 实现升序）
         pool.sort(key=lambda p: (p.is_hot, p.is_new, -p.sort_order), reverse=True)
         hits = [{**p.to_card(), "score": 0.0} for p in pool[: spec.top_k]]
 
     if hits:
-        names = "、".join(str(h.get("name") or "") for h in hits[:3])
+        names = "、".join(str(h.get("name") or "") for h in hits[:3])  # 文案里只点名前 3 件
         budget_text = f"（预算 {budget:g} 元内）" if budget else ""
         text = (
             f"根据「{raw_query}」{budget_text}，从商城在售商品里为你挑了 {len(hits)} 件：{names}。"
@@ -236,11 +269,13 @@ async def _local_recommend(c: Container, raw_query: str) -> tuple[str, list[dict
             f"暂时没有找到符合「{raw_query}」的在售商品，"
             "换个说法或放宽预算再试试吧。"
         )
+    # recall_strategy 如实回传（embedding_rerank / embedding_only / keyword_2gram），便于排查
     return text, hits, result["recall_strategy"]
 
 
 def build_app() -> FastAPI:
-    state: dict = {}
+    """工厂函数：所有路由/中间件/lifespan 都在闭包里，state 只在一次构建内有效。"""
+    state: dict = {}  # 轻量「容器注册表」：c / connections / forwarder / catalog_refresher
 
     def require_internal_token(
         x_internal_token: Optional[str] = Header(default=None, alias="X-Internal-Token"),
@@ -248,27 +283,30 @@ def build_app() -> FastAPI:
         """P0-6：所有 HTTP 端点统一内部 token 校验（含异步/任务/订单端点）。
 
         token 未配置时仅允许回环绑定（lifespan 启动自检保证）；配置后强制校验。
+        实现方式是 FastAPI 依赖注入 —— 端点签名里 dependencies=[Depends(...)] 即可生效。
         """
         c = state.get("c")
         expected = c.settings.internal_api_token if c else ""
         if expected and x_internal_token != expected:
+            # 401 会让 Java 侧 AgentGateway 抛 IOException → 控制器回 802
             raise HTTPException(status_code=401, detail="内部 token 无效")
 
     async def _forward_remote_events(c: Container) -> None:
         """把其他进程（worker）广播的事件转发给本进程的 WS 订阅者。"""
         if c.backplane is None:
-            return
+            return  # 单进程部署无背板，无需转发
         try:
             async for event in c.backplane.listen():
-                c.bus.deliver_local(event)
+                c.bus.deliver_local(event)  # 投递到本进程的事件总线
         except asyncio.CancelledError:
-            raise
+            raise  # 关停时的正常取消，继续上抛让 lifespan 能 await 到
         except Exception as err:  # noqa: BLE001
             logger.warning("事件背板监听中断：%s", err)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        c = await build_container()
+        """启动/关停钩子：装配容器 → 自检 → 起后台任务；关停时反向清理。"""
+        c = await build_container()  # 依赖装配（DB/缓存/LLM/工具/编排器都在这里接线）
         # P0-6 启动自检：未配置内部 token 时只允许回环绑定，拒绝裸奔对外
         if not c.settings.internal_api_token and c.settings.host not in ("127.0.0.1", "localhost", "::1"):
             raise RuntimeError(
@@ -277,7 +315,7 @@ def build_app() -> FastAPI:
             )
         state["c"] = c
         state["connections"] = ConnectionManager(c.bus, lambda: c.settings.internal_api_token)
-        await c.startup()
+        await c.startup()  # 建表/建向量集合/预热等
         if c.backplane is not None:
             # 跨进程事件转发：不开这个任务，worker 产生的流式事件到不了前端
             state["forwarder"] = asyncio.create_task(_forward_remote_events(c))
@@ -291,13 +329,16 @@ def build_app() -> FastAPI:
                     count = c.product_repo.reload()
                     logger.info("商品快照定时热加载完成：%d 件", count)
                 except Exception as err:  # noqa: BLE001
+                    # 热加载失败不能让循环退出：下一轮还会再试
                     logger.warning("商品快照热加载失败：%s", err)
 
+        # 0 表示关闭定时热加载（测试/离线环境常用）
         if c.settings.catalog_refresh_seconds > 0:
             state["catalog_refresher"] = asyncio.create_task(_refresh_catalog())
         try:
-            yield
+            yield  # 服务运行期
         finally:
+            # 关停顺序：先取消后台任务（等它们真正退出），再关容器
             for key in ("forwarder", "catalog_refresher"):
                 task = state.pop(key, None)
                 if task is not None:
@@ -310,10 +351,12 @@ def build_app() -> FastAPI:
     api = FastAPI(title="leomall 智能导购 Agent", version="0.5.0", lifespan=lifespan)
 
     def container() -> Container:
+        """取容器；未就绪（启动完之前）返回 503，避免半初始化状态下处理请求。"""
         if "c" not in state:
             raise HTTPException(status_code=503, detail="服务尚未就绪")
         return state["c"]
 
+    # CORS 必须在 add_middleware 时确定，所以单独读一次配置（不能等 lifespan）
     settings_origins = build_container_origins()
     api.add_middleware(
         CORSMiddleware,
@@ -331,6 +374,7 @@ def build_app() -> FastAPI:
         database = "disabled"
         if c.db_engine is not None:
             try:
+                # 最轻量的探活：select 1
                 async with c.db_engine.connect() as conn:
                     await conn.execute(text("select 1"))
                 database = c.db_engine.url.get_backend_name()
@@ -353,7 +397,7 @@ def build_app() -> FastAPI:
             "semantic_cache": c.semantic_cache.enabled,
             "queue": "enabled" if c.task_queue is not None else "disabled",
             "queue_depth": await c.task_queue.depth() if c.task_queue is not None else 0,
-            "catalog_source": "leomall_snapshot",
+            "catalog_source": "leomall_snapshot",   # 商品目录来自离线快照，不是直连主库
             "catalog_count": c.product_repo.count,
             "catalog_refresh_seconds": c.settings.catalog_refresh_seconds,
             "local_fallback": c.settings.local_fallback,
@@ -362,10 +406,12 @@ def build_app() -> FastAPI:
     @api.post("/commerce/intents", response_model=SubmitIntentResponse,
               dependencies=[Depends(require_internal_token)])
     async def submit_intent(body: SubmitIntentRequest) -> SubmitIntentResponse:
+        """同步意图处理（Java 侧 /commerce/intents 走这里）。"""
         c = container()
 
         # 内部服务鉴权由 require_internal_token 统一处理（P0-6）。
         # buyer_id 由 BFF 从登录态注入，前端无法伪造。
+        # 没带 session_id 时兜底生成一个（直连调试时常见）
         session_id = body.shopping_session_id or f"session-{uuid.uuid4().hex[:8]}"
 
         # 无 LLM 密钥（或显式 LOCAL_FALLBACK=1）时走确定性推荐，保证链路可用
@@ -375,11 +421,12 @@ def build_app() -> FastAPI:
                 shopping_session_id=session_id,
                 final_text=final_text,
                 recommendations=_to_recommendations(hits),
-                model="local-fallback",
+                model="local-fallback",  # 前端/后台据此识别「降级模式」
                 degraded=True,
                 recall_strategy=strategy,
             )
 
+        # 组装编排层入参（application 层不认识 HTTP DTO，只认识 SubmitIntentInput）
         intent = SubmitIntentInput(
             shopping_session_id=session_id,
             buyer_id=body.buyer_id,
@@ -388,13 +435,16 @@ def build_app() -> FastAPI:
             raw_query=body.raw_query,
         )
         if c.task_queue is None:
+            # ---- 无队列：同步直跑 ----
             # P3-10：同步直跑也要幂等——重复提交不再重复执行（含写操作）
             fp = _intent_fingerprint(session_id, body.raw_query)
             hit, cached = await _sync_idem_begin(fp)
             if hit:
                 logger.info("同步幂等命中，复用已完成结果：session=%s", session_id)
+                # cached 是 model_dump 的字典，直接展开成 DTO
                 return SubmitIntentResponse(**cached)
             try:
+                # 跑 Agent 并收集本轮商品卡事件
                 final_text, hits = await _collect_hits(
                     c, session_id, c.orchestrator.handle_intent(intent),
                 )
@@ -405,12 +455,15 @@ def build_app() -> FastAPI:
                     model=c.settings.llm_model,
                     degraded=False,
                 )
+                # 只有成功才写缓存；失败交给 finally 分支释放登记
                 await _sync_idem_finish(fp, response.model_dump())
                 return response
             except BaseException:
+                # BaseException 含 CancelledError：任务被取消也要释放 pending，否则同一句永远 409
                 await _sync_idem_finish(fp, None)
                 raise
 
+        # ---- 有队列：入队 + 等结果（worker 在别的进程消费）----
         task_id = await _enqueue(c, intent)
         final_text = await _await_result(c, task_id, session_id)
         # 队列模式下 worker 在别的进程，事件经 backplane 转发；这里不重复订阅，
@@ -432,20 +485,29 @@ def build_app() -> FastAPI:
 
         幂等说明：流式路径不做同步幂等缓存（重放流复杂度高），
         滥用防护由 BFF 的每用户限流/配额/并发守卫承担。
+
+        三个要点（对应下方三段代码）：
+          1) token 靠事件总线旁路拿：编排层把模型 delta 发到 TradeEventBus，
+             端点订阅同一 session_id 再转 SSE；
+          2) 商品卡靠收集 tool.result：不让模型在文本里吐 JSON；
+          3) 异常不炸连接：except 里 yield 一个 error 事件，然后正常收尾。
         """
         c = container()
         session_id = body.shopping_session_id or f"session-{uuid.uuid4().hex[:8]}"
 
         def sse(event: str, data: dict) -> str:
+            """拼一帧 SSE 文本。ensure_ascii=False 保证中文原样输出（token 里有大量中文）。"""
             return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
         async def event_stream():
+            """生成器：StreamingResponse 会逐块把这个 yield 出去。"""
             if c.task_queue is not None:
                 # 队列启用：与同步端点同一条入队-等待路径（含幂等），一次性 final，无 token 流
                 resp = await submit_intent(body)
                 yield sse("final", resp.model_dump())
                 return
             if c.settings.local_fallback:
+                # 本地降级：没有 LLM 就没有 token 流，直接给一次 final（Java/H5 仍按同一协议解析）
                 final_text, hits, strategy = await _local_recommend(c, body.raw_query)
                 resp = SubmitIntentResponse(
                     shopping_session_id=session_id,
@@ -465,11 +527,13 @@ def build_app() -> FastAPI:
                 currency=body.currency,
                 raw_query=body.raw_query,
             )
+            # 1) 先订阅再起任务：反过来会漏掉任务刚开始就发出的早期事件
             queue = c.bus.subscribe(session_id)
             task = asyncio.create_task(c.orchestrator.handle_intent(intent))
             hits: list[dict] = []
 
             def drain_event(event) -> Optional[str]:
+                """处理一个总线事件：token.delta 转 SSE 文本；tool.result 收 hits；其它忽略。"""
                 etype = getattr(event, "type", "")
                 payload = event.payload if hasattr(event, "payload") else None
                 if etype == "token.delta" and isinstance(payload, dict):
@@ -480,35 +544,40 @@ def build_app() -> FastAPI:
                     and payload.get("tool") == "product_search_tool"
                     and isinstance(payload.get("hits"), list)
                 ):
+                    # 2) 商品卡唯一来源：工具事件里的 hits（可能多轮检索，全部累加）
                     hits.extend(payload["hits"])
                 return None
 
             try:
+                # 边跑边推：0.25s 轮询队列，既能及时把 token 推出去，又不会忙等
                 while not task.done():
                     try:
                         event = await asyncio.wait_for(queue.get(), timeout=0.25)
                     except asyncio.TimeoutError:
-                        continue
+                        continue  # 这段时间没有新事件，回到循环检查 task 是否结束
                     out = drain_event(event)
                     if out:
                         yield out
+                # 任务结束后把队列里剩余事件排空（避免最后几个 token 丢掉）
                 while not queue.empty():
                     out = drain_event(queue.get_nowait())
                     if out:
                         yield out
-                result = await task
+                result = await task  # 取最终结果（异常会在 await 处抛出，进入下面 except）
                 resp = SubmitIntentResponse(
                     shopping_session_id=session_id,
                     final_text=result.final_text,
-                    recommendations=_to_recommendations(hits),
+                    recommendations=_to_recommendations(hits),  # 去重 + 排序 + 截断 4
                     model=c.settings.llm_model,
                     degraded=False,
                 )
                 yield sse("final", resp.model_dump())
             except Exception as err:  # noqa: BLE001 —— 流内异常转 error 事件，连接正常收尾
+                # 3) 不炸连接：已经开始的 SSE 不能改 HTTP 状态码，只能发一个 error 事件
                 logger.exception("流式意图处理失败")
                 yield sse("error", {"message": str(err)})
             finally:
+                # 无论正常/异常/客户端断开，都要退订并取消未完成的 Agent 任务
                 c.bus.unsubscribe(session_id, queue)
                 if not task.done():
                     task.cancel()
@@ -516,11 +585,13 @@ def build_app() -> FastAPI:
         return StreamingResponse(
             event_stream(),
             media_type="text/event-stream",
+            # X-Accel-Buffering: no —— 关键头，让 nginx 不缓冲 SSE（否则 token 会被攒成一坨）
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     @api.post("/commerce/intents/async", dependencies=[Depends(require_internal_token)])
     async def submit_intent_async(body: SubmitIntentRequest) -> dict:
+        """异步提交：立刻返回 task_id，调用方自行轮询 /commerce/tasks/{task_id}。"""
         c = container()
         session_id = body.shopping_session_id or f"session-{uuid.uuid4().hex[:8]}"
         intent = SubmitIntentInput(
@@ -537,6 +608,7 @@ def build_app() -> FastAPI:
 
     @api.get("/commerce/tasks/{task_id}", dependencies=[Depends(require_internal_token)])
     async def get_task(task_id: str) -> dict:
+        """查任务状态：queue_position 用于给用户「前面还有几个」的提示。"""
         c = container()
         if c.task_queue is None:
             raise HTTPException(status_code=503, detail="队列未启用")
@@ -553,6 +625,7 @@ def build_app() -> FastAPI:
 
     @api.websocket("/commerce/events")
     async def commerce_events(websocket: WebSocket) -> None:
+        """WS 事件流：委托给 ConnectionManager（它负责 token 校验与 per-session 分发）。"""
         await state["connections"].serve(websocket)
 
     @api.get("/commerce/orders/{order_id}", dependencies=[Depends(require_internal_token)])
@@ -585,7 +658,7 @@ async def _queue_priority(c: Container, session_id: str) -> int:
         return 0
     key = f"leomall:turns:{session_id}"
     try:
-        current = int(await c.cache.get_raw(key) or 0) + 1
+        current = int(await c.cache.get_raw(key) or 0) + 1  # 先读后写，非原子
         await c.cache.set_json(key, current, _TURN_COUNTER_TTL_SECONDS)
     except Exception:  # noqa: BLE001 —— 计数失败不能影响入队
         return 0
@@ -603,6 +676,7 @@ async def _enqueue(c: Container, intent: SubmitIntentInput) -> str:
     idem_key = f"idem:{fingerprint}"
     task_id = f"task-{uuid.uuid4().hex[:12]}"
 
+    # SETNX：抢到才入队；抢不到说明重复（或别人正在抢），读回已有 task_id 复用
     acquired = await c.cache.set_if_absent(idem_key, task_id, _IDEMPOTENCY_TTL_SECONDS)
     if not acquired:
         previous = await c.cache.get_raw(idem_key)
@@ -633,12 +707,13 @@ async def _await_result(c: Container, task_id: str, session_id: str) -> str:
     worker 崩溃或任务进死信时事件永远不会来，只靠等事件会把请求挂死。
     """
     queue = c.bus.subscribe(session_id)
-    deadline = time.monotonic() + c.settings.queue_wait_seconds
+    deadline = time.monotonic() + c.settings.queue_wait_seconds  # 总等待上限
     try:
         while time.monotonic() < deadline:
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=2.0)
             except asyncio.TimeoutError:
+                # 2s 没事件就查一次任务状态（兜底路径）
                 status = await c.task_queue.get_status(task_id)  # type: ignore[union-attr]
                 if status is not None and status.state == "done":
                     return status.final_text
@@ -659,6 +734,7 @@ def build_container_origins() -> list[str]:
     return load_settings().cors_origins
 
 
+# 模块级 app：uvicorn / gunicorn 直接按 "app.presentation.server:app" 导入
 app = build_app()
 
 
@@ -667,5 +743,6 @@ if __name__ == "__main__":
 
     from app.infrastructure.settings import load_settings
 
+    # 本地直接跑：uv run python -m app.presentation.server
     _s = load_settings()
     uvicorn.run(app, host=_s.host, port=_s.port)

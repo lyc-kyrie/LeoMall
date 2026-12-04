@@ -17,6 +17,12 @@ Presentation 层按 shopping_session_id 订阅后推送给前端 WebSocket。
     task.started        worker 已开始处理（四期）
     final.result        最终回复
     error               异常
+
+【在全链路里的位置】
+    这是「token 到前端」的旁路通道：
+      orchestrator 发 token.delta  →  bus 分发  →  server.py 的 SSE 生成器收 → 前端逐字渲染
+    以及「商品卡到前端」的旁路通道：
+      product_search_tool 发 tool.result → server.py 收集 hits → final.recommendations
 """
 from __future__ import annotations
 
@@ -27,6 +33,7 @@ from typing import Any
 
 TradeEventType = str
 
+# 白名单：拼错事件名会立刻 ValueError，避免「事件发了但没人接」这类静默 bug
 EVENT_TYPES = (
     "agent.dispatch",
     "tool.invoke",
@@ -45,12 +52,14 @@ EVENT_TYPES = (
 
 @dataclass(frozen=True)
 class TradeEvent:
+    """一条事件（不可变，可安全地分发给多个订阅者）。"""
     shopping_session_id: str
     type: TradeEventType
     payload: Any
-    occurred_at: str
+    occurred_at: str  # UTC ISO 时间，跨进程/跨机器可比较
 
     def to_dict(self) -> dict:
+        """序列化：跨进程背板（Redis）用得到。"""
         return {
             "shopping_session_id": self.shopping_session_id,
             "type": self.type,
@@ -60,6 +69,7 @@ class TradeEvent:
 
     @staticmethod
     def from_dict(raw: dict) -> "TradeEvent":
+        """反序列化：从背板收到远端事件时用。"""
         return TradeEvent(
             shopping_session_id=raw["shopping_session_id"],
             type=raw["type"],
@@ -82,29 +92,40 @@ class TradeEventBus:
 
     _subscribers: dict[str, list[asyncio.Queue]] = field(default_factory=dict)
     _backplane: Any = None  # EventBackplane | None，避免 infrastructure 内循环导入
-    _pending: set = field(default_factory=set)
+    _pending: set = field(default_factory=set)  # 持有后台任务强引用，防 GC
 
     def attach_backplane(self, backplane: Any) -> None:
+        """容器装配时挂上跨进程背板；None 表示单进程模式。"""
         self._backplane = backplane
 
     def subscribe(self, shopping_session_id: str) -> asyncio.Queue:
+        """订阅某个会话的事件。**每个订阅者拿一个独立队列**，所以互不影响：
+        例如 orchestrator 的 trace 队列与 server.py 的 SSE 队列可以同时存在。
+        """
         queue: asyncio.Queue = asyncio.Queue()
         self._subscribers.setdefault(shopping_session_id, []).append(queue)
         return queue
 
     def unsubscribe(self, shopping_session_id: str, queue: asyncio.Queue) -> None:
+        """退订：必须在 finally 里调用，否则队列会一直挂在内存里。"""
         queues = self._subscribers.get(shopping_session_id, [])
         if queue in queues:
             queues.remove(queue)
         if not queues:
+            # 该会话已无订阅者，顺手清掉空列表，避免字典无限增长
             self._subscribers.pop(shopping_session_id, None)
 
     def deliver_local(self, event: TradeEvent) -> None:
         """只投递给本进程订阅者（背板收到远端事件后走这里，避免回环广播）。"""
         for queue in self._subscribers.get(event.shopping_session_id, []):
+            # put_nowait：队列无界，不会阻塞发布方（慢消费者只会吃内存，不做背压）
             queue.put_nowait(event)
 
     def publish(self, shopping_session_id: str, event_type: TradeEventType, payload: Any) -> None:
+        """发布事件：先本地投递，再（可选）跨进程广播。
+
+        同步方法 —— 调用方遍布工具/编排层，不想让它们都变成 async。
+        """
         if event_type not in EVENT_TYPES:
             raise ValueError(f"未知事件类型：{event_type}")
         event = TradeEvent(
@@ -117,13 +138,14 @@ class TradeEventBus:
         self._broadcast(event)
 
     def _broadcast(self, event: TradeEvent) -> None:
+        """fire-and-forget 广播：不 await，失败不影响本地投递。"""
         if self._backplane is None:
             return
         try:
             # 强引用挂在集合里，否则任务可能在完成前被 GC 回收
             task = asyncio.create_task(self._backplane.publish(event))
             self._pending.add(task)
-            task.add_done_callback(self._pending.discard)
+            task.add_done_callback(self._pending.discard)  # 完成后自动移除引用
         except RuntimeError:
             # 没有运行中的事件循环（例如同步测试里直接调 publish）：跳过广播，本地投递已完成
             pass

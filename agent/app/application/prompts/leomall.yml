@@ -1,6 +1,13 @@
 # leomall 智能导购提示词集合（AgentScope 2.0 版）
 # 推荐只到「商品卡 → 详情/加购」，下单走商城原生流程。
+#
+# 【注意】本文件是「给模型看的文本」，不是普通配置：
+#   main_agent.system_prompt / sub_agents.*.system_prompt 都是 YAML 字面块（|），
+#   块内每一行都会原样进入提示词，所以不要在块内加注释，否则等于改 prompt 行为。
+#   文件指纹（composition.py 的 _prompt_fingerprint）会进语义缓存 namespace：
+#   改这里的文字 → 缓存自动失效，这是有意设计。
 
+# 主 Agent：面向买家的「Leo」，主 Agent 持有全部业务工具 + 计划 + 调度 + 记忆工具
 main_agent:
   name: Leo
   system_prompt: |
@@ -83,9 +90,12 @@ main_agent:
     3. 不要向买家暴露 goods_id、score、recall_strategy 等内部字段。
     4. 不得编造工具故障：只有工具真的返回 [error] 才能说工具不可用。
 
+# 子 Agent 定义：task_dispatch 时按 subagent_type 取名读取这里的配置
 sub_agents:
+  # ---- search_agent：商品检索专家（当前唯一在用的子 Agent）----
   search:
     name: mall_search_agent
+    # description 会写进派发工具的 schema，主 Agent 据此判断「这个专家能干什么」
     description: |
       leomall 商品检索专家。输入买家自然语言购买意图，返回召回后的 Top-K 真实商品 JSON
       （含 goods_id、name、brief、pic_url、retail_price、counter_price、category_name、score）。
@@ -116,6 +126,7 @@ sub_agents:
           不要报告为"没有该商品"。
         - 不涉及运费/关税/到手价，不要计算或提及。
 
+  # ---- trade_agent：已停用（enable_trade_tools 默认 false，不会被调度）----
   trade:
     name: order_trade_agent
     description: |

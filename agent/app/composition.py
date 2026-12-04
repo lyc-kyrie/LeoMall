@@ -8,6 +8,11 @@ API 进程与 worker 进程共用同一份接线，避免两处各自 new 一套
     DATABASE_URL 未配 → SQLite；= "file" → JSON 文件存储
     REDIS_URL    未配 → 无缓存、无队列、无跨进程事件背板
     QUEUE_ENABLED=0  → 不入队，请求在 API 进程内直接跑（三期行为）
+
+【在全链路里的位置】
+    server.py 的 lifespan 调用 build_container()，把下面这些对象一次性接好：
+        settings / bus / orchestrator / catalog_search / product_repo / cache …
+    从此「谁依赖谁」全部在构造期固定，业务代码里不再出现 new（好测试、好替换）。
 """
 from __future__ import annotations
 
@@ -80,6 +85,7 @@ def _prompt_fingerprint() -> str:
     """
     path = Path(__file__).resolve().parent / "application" / "prompts" / "leomall.yml"
     try:
+        # 只取前 8 位：够区分版本，又不会把 namespace 拉长
         return hashlib.sha256(path.read_bytes()).hexdigest()[:8]
     except OSError:
         return "noprompt"
@@ -87,12 +93,13 @@ def _prompt_fingerprint() -> str:
 
 @dataclass
 class Container:
+    """装配结果：所有跨层依赖的「句柄集合」，既是依赖注入的根，也是测试替身的挂载点。"""
     settings: Settings
     bus: TradeEventBus
     orchestrator: MainAgentOrchestrator
     cache: RedisCache
     semantic_cache: SemanticCache
-    task_queue: Optional[TaskQueue]
+    task_queue: Optional[TaskQueue]        # None 表示队列未启用
     backplane: Optional[RedisEventBackplane]
     query_order: QueryOrderUseCase
     cancel_order: CancelOrderUseCase
@@ -112,7 +119,7 @@ class Container:
                 logger.warning("数据库建表失败，持久化能力不可用：%s", err)
         if isinstance(self.task_queue, RedisStreamTaskQueue):
             try:
-                await self.task_queue.ensure_group()
+                await self.task_queue.ensure_group()  # 消费者组不存在时创建
             except Exception as err:  # noqa: BLE001
                 logger.warning("队列消费者组创建失败：%s", err)
         # 本地确定性推荐模式没有 embedding 服务，直接走关键词召回，
@@ -123,6 +130,7 @@ class Container:
                 await bootstrap_category_knowledge(self.knowledge_base)
 
     async def shutdown(self) -> None:
+        """反向释放：向量库连接 → 缓存连接 → 数据库连接池。"""
         await self.vector_index.close()
         await self.cache.close()
         if self.db_engine is not None:
@@ -130,18 +138,21 @@ class Container:
 
 
 async def build_container() -> Container:
+    """按「基础设施 → 应用」顺序装配。读这份代码就等于读整个服务的依赖图。"""
     settings = load_settings()
     setup_tracing(settings)
 
-    # ---- Infrastructure ----
+    # ==================== 1) Infrastructure ====================
     # 商品目录以 leomall 导出的离线快照为唯一来源（旧的跨境种子已废弃）
     product_repo = LeomallProductRepository(settings.catalog_snapshot_path)
     bus = TradeEventBus()
     vector_index = QdrantProductIndex(settings)
+    # 精排服务是可选的：没配 reranker_base_url 就不建，检索自动降级为 embedding_only
     reranker = HttpReranker(settings) if settings.reranker_base_url else None
 
     cache = RedisCache(settings.redis_url)
     raw_embedder = OpenAIEmbeddingClient(settings)
+    # 有缓存就给 embedding 套一层缓存：重复的 query 不重复计费
     embedder = (
         CachedEmbeddingClient(raw_embedder, cache, settings.embedding_model)
         if cache.enabled
@@ -150,7 +161,7 @@ async def build_container() -> Container:
     semantic_cache = SemanticCache(
         cache,
         embedder,
-        threshold=settings.semantic_cache_threshold,
+        threshold=settings.semantic_cache_threshold,  # 相似度阈值，决定「多像才算命中」
         enabled=settings.semantic_cache_enabled,
         # 模型名 + 提示词指纹入 key：改 prompt 或换模型后旧回复自动失效
         namespace=f"{settings.llm_model}:{_prompt_fingerprint()}",
@@ -172,16 +183,18 @@ async def build_container() -> Container:
     else:
         logger.info("队列未启用，意图在当前进程内直接执行")
 
-    # 存储形态
+    # ---- 存储形态：真 DB 还是本地文件（二选一，接口一致）----
     use_database = settings.database_url != "file"
     db_engine = create_engine(settings.database_url) if use_database else None
     if db_engine is not None:
+        # 四个 Store 都基于 SQLAlchemy 引擎：订单 / 偏好 / 会话状态 / 对话流水
         order_repo = SqlOrderRepository(db_engine)
         preference_store = SqlPreferenceStore(db_engine)
         session_store = SqlSessionStore(db_engine)
         conversation_store = SqlConversationStore(db_engine)
         logger.info("持久化形态：%s", db_engine.url.get_backend_name())
     else:
+        # 无 DB 时的开发/演示形态：订单在内存，其余落 JSON 文件
         order_repo = InMemoryOrderRepository()
         preference_store = JsonFilePreferenceStore(settings.data_dir)
         session_store = JsonFileSessionStore(settings.data_dir)
@@ -213,17 +226,20 @@ async def build_container() -> Container:
     # 必须是显式开启的选择；关时注入 None，主链路零开销
     drift_detector = DriftDetector() if settings.drift_detect_enabled else None
 
-    # ---- Application ----
+    # ==================== 2) Application ====================
+    # 检索用例：local_fallback 时不传 embedder/vector_index → 天然走关键词召回
     catalog_search = CatalogSearchUseCase(
         product_repo,
         embedder=None if settings.local_fallback else embedder,
         vector_index=None if settings.local_fallback else vector_index,
         reranker=reranker,
     )
+    # 订单三用例：只在 enable_trade_tools=True 时才被真正注册成工具
     place_order = PlaceOrderUseCase(product_repo, order_repo)
     query_order = QueryOrderUseCase(order_repo)
     cancel_order = CancelOrderUseCase(product_repo, order_repo)
 
+    # 两个子 Agent 工厂（检索专家 / 交易专家）：task_dispatch 调度时用
     search_factory = SearchAgentFactory(
         settings, catalog_search, bus, knowledge_base, circuit_registry, throttle,
     )
@@ -236,6 +252,7 @@ async def build_container() -> Container:
         embedder=embedder,
         relevance_enabled=settings.preference_relevance_enabled,
     )
+    # 主 Agent 工厂 → 会话注册表 → 编排器，三层依次依赖
     main_factory = MainAgentFactory(
         settings, search_factory, trade_factory, bus, preference_store, circuit_registry, throttle,
         sequencing=sequencing_tracker,
@@ -253,6 +270,7 @@ async def build_container() -> Container:
         preference_top_k=settings.preference_top_k,
     )
 
+    # ==================== 3) 返回容器 ====================
     return Container(
         settings=settings,
         bus=bus,

@@ -6,6 +6,11 @@ MainAgent 单干与 SearchAgent 派发两条路径共用同一工具实例。
 
 注意：本模块不能用 `from __future__ import annotations`——
 AgentScope 用 pydantic 从函数签名动态生成 JSON schema，字符串化注解会解析失败。
+
+【在全链路里的关键作用】
+    本工具除了给模型返回文本，还会把命中结果发布成 `tool.result` 事件：
+        server.py 的 SSE 端点正是从这个事件里捞 hits，组装成商品卡。
+    也就是说 —— 商品卡是「旁路拿到」的，不是让模型在回复里吐 JSON。
 """
 import json
 from typing import Optional
@@ -20,6 +25,8 @@ from app.infrastructure.eventbus import TradeEventBus
 
 
 def build_product_search_tool(usecase: CatalogSearchUseCase, bus: TradeEventBus):
+    """闭包工厂：把 usecase 与事件总线绑进工具函数，返回可注册进 Toolkit 的函数。"""
+
     async def product_search_tool(
         normalized_query: str,
         category: Optional[str] = None,
@@ -53,16 +60,18 @@ def build_product_search_tool(usecase: CatalogSearchUseCase, bus: TradeEventBus)
             is_hot (`bool`):
                 只要人气推荐商品，默认 False。
         """
+        # ---------- 1) 参数强转与钳制 ----------
         # 模型有时会把数字参数当字符串传，这里统一强转后再进检索链路。
         if isinstance(top_k, str):
             try:
                 top_k = int(top_k)
             except ValueError:
+                # 参数非法时不要抛异常（会打断 Agent 循环），返回 ERROR ToolChunk 让模型自己纠正
                 return ToolChunk(
                     content=[TextBlock(type="text", text=f"[error] top_k 非法：{top_k}")],
                     state=ToolResultState.ERROR,
                 )
-        # 产品决策 2026-11-25：推荐上限 4，模型传更大值也截断
+        # 产品决策 2026-11-25：推荐上限 4，模型传更大值也截断（第 1 道钳制）
         top_k = max(1, min(int(top_k), 4))
         if isinstance(price_max_major, str):
             try:
@@ -84,8 +93,10 @@ def build_product_search_tool(usecase: CatalogSearchUseCase, bus: TradeEventBus)
             try:
                 category_id = int(category_id)
             except ValueError:
+                # 类目 ID 只是加权/过滤用，非法就当没传，不必报错
                 category_id = None
 
+        # 会话号从 ContextVar 取（orchestrator 在 handle_intent 开头 set 过），工具无需入参
         session_id = ShoppingContext.current_session_id()
         args = {
             "normalized_query": normalized_query,
@@ -97,8 +108,12 @@ def build_product_search_tool(usecase: CatalogSearchUseCase, bus: TradeEventBus)
             "is_new": is_new,
             "is_hot": is_hot,
         }
+        # ---------- 2) 广播「工具开始调用」 ----------
+        # 前端/后台可用它展示过程（“正在检索商品…”），也便于 trace 回放
         bus.publish(session_id, "tool.invoke", {"tool": "product_search_tool", "args": args})
         try:
+            # ---------- 3) 调用检索用例 ----------
+            # is_new/is_hot 用 `or None`：False 语义是「不限制」，而不是「只要非新品」
             spec = ProductSearchSpec(
                 normalized_query=normalized_query,
                 category=category,
@@ -111,11 +126,14 @@ def build_product_search_tool(usecase: CatalogSearchUseCase, bus: TradeEventBus)
             )
             result = await usecase.execute(spec)
         except ValueError as err:
+            # 检索参数非法（如 query 为空）：也发一条 tool.result（带 error），保证订阅方不会漏等
             bus.publish(session_id, "tool.result", {"tool": "product_search_tool", "error": str(err)})
             return ToolChunk(
                 content=[TextBlock(type="text", text=f"[error] {err}")],
                 state=ToolResultState.ERROR,
             )
+        # ---------- 4) 广播「工具结果」——商品卡的唯一来源 ----------
+        # payload 里的 hits 会被 server.py 的 SSE 循环收集，去重排序后放进 final.recommendations
         bus.publish(
             session_id,
             "tool.result",
@@ -126,6 +144,8 @@ def build_product_search_tool(usecase: CatalogSearchUseCase, bus: TradeEventBus)
                 "hits": result["hits"],
             },
         )
+        # ---------- 5) 给模型看结果 ----------
+        # 模型只读这段 JSON 文本（用来组织话术），不负责拼商品卡结构
         return ToolChunk(
             content=[TextBlock(type="text", text=json.dumps(result, ensure_ascii=False))],
             state=ToolResultState.SUCCESS,

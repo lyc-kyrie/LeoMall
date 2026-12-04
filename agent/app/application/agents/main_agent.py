@@ -12,6 +12,10 @@
 每个 shopping_session_id 对应一个 MainAgent 实例，由 SessionRegistry 缓存；
 AgentState 每轮落盘 DATA_DIR/sessions/，服务重启后恢复多轮对话；
 子 Agent 则每次调度新建（上下文隔离）。
+
+【在全链路里的位置】
+    orchestrator._consume_reply → agent.reply_stream（就是本文件 build 出来的 Agent）
+    本文件决定「模型能做什么」：有哪些工具、最多迭代几轮、上下文超了怎么办。
 """
 from __future__ import annotations
 
@@ -57,6 +61,8 @@ logger = logging.getLogger(__name__)
 
 
 class MainAgentFactory:
+    """工厂：按配置装配一个完整的 MainAgent（工具 + 中间件 + 上下文策略 + ReAct 配置）。"""
+
     def __init__(
         self,
         settings: Settings,
@@ -71,12 +77,12 @@ class MainAgentFactory:
         preference_selector: Optional[PreferenceSelector] = None,
     ) -> None:
         self._settings = settings
-        self._search_factory = search_factory
-        self._trade_factory = trade_factory
-        self._bus = bus
+        self._search_factory = search_factory     # 检索类工具工厂（含 product_search_tool）
+        self._trade_factory = trade_factory       # 交易类工具工厂（默认不启用）
+        self._bus = bus                           # 工具内部要用它发 tool.invoke / tool.result
         self._preference_store = preference_store
-        self._circuit_registry = circuit_registry
-        self._throttle = throttle
+        self._circuit_registry = circuit_registry # 工具级熔断器（按工具名分桶）
+        self._throttle = throttle                 # 网关配额/限速
         # 与 orchestrator 共用同一个 selector，保证主/子 Agent 的偏好选取口径一致
         self._preference_selector = preference_selector or PreferenceSelector()
         # 护栏判定器按会话累积状态，须跨 Agent 实例共享（与熔断注册表同理）
@@ -93,6 +99,7 @@ class MainAgentFactory:
         """
         chain: list = []
         if self._settings.harness_enabled:
+            # 外：顺序断言 / 循环检测 / schema 校验 / L3 注入过滤
             chain.append(
                 HarnessToolMiddleware(
                     sequencing=self._sequencing,
@@ -100,11 +107,13 @@ class MainAgentFactory:
                     bus=self._bus,
                 ),
             )
+        # 内：超时 + 熔断（走到这里说明调用已被准入）
         chain.append(ToolResilienceMiddleware(self._circuit_registry, self._bus))
         return chain
 
     def build(self, restored_state: Optional[AgentState] = None) -> Agent:
-        prompts = load_prompts()["main_agent"]
+        """装配 MainAgent。restored_state 非空时即「恢复历史会话」，否则是全新会话。"""
+        prompts = load_prompts()["main_agent"]  # prompts/leomall.yml 里的 main_agent 段
 
         # leomall 集成：订单类工具默认关闭。Agent 只在自己的 SQLite 里造"影子订单"，
         # 与商城主库不一致；下单统一引导用户走 leomall 原生购物车/结算流程。
@@ -139,7 +148,7 @@ class MainAgentFactory:
                 is_concurrency_safe=True,
                 middlewares=self._resilience(),
             ),
-            # 4. 长期记忆写路径
+            # 4. 长期记忆写路径（“我不喜欢塑料” → 写入 PreferenceStore）
             FunctionTool(
                 build_remember_preference_tool(self._preference_store, self._bus),
                 middlewares=self._resilience(),
@@ -151,19 +160,22 @@ class MainAgentFactory:
             ),
         ]
 
+        # allow_business_tools：按白名单裁剪权限（只放行业务相关工具，杜绝误调内部工具）
         return allow_business_tools(
             Agent(
                 name=prompts["name"],
-                system_prompt=prompts["system_prompt"],
+                system_prompt=prompts["system_prompt"],  # 人设 + 工具规范 + 回复约定
+                # 模型：这里负责网关配额与备用模型回退（见 llm.create_chat_model）
                 model=create_chat_model(self._settings, throttle=self._throttle, bus=self._bus),
                 toolkit=Toolkit(tools=tools),
-                middlewares=build_agent_middlewares(self._settings),
+                middlewares=build_agent_middlewares(self._settings),  # 追踪/日志等 Agent 级中间件
+                # 上下文策略：窗口超 75% 触发压缩，压缩后保留 15%
                 context_config=build_context_config(
                     self._settings.context_size,
                     self._settings.tool_result_limit,
                 ),
-                state=restored_state,
-                react_config=ReActConfig(max_iters=15),
+                state=restored_state,  # 非空 = 从磁盘快照恢复多轮上下文
+                react_config=ReActConfig(max_iters=15),  # 一轮最多 15 次「想→调工具→看结果」
             ),
         )
 
@@ -175,9 +187,10 @@ class SessionRegistry:
     def __init__(self, main_factory: MainAgentFactory, session_store: SessionStore) -> None:
         self._main_factory = main_factory
         self._session_store = session_store
-        self._agents: dict[str, Agent] = {}
+        self._agents: dict[str, Agent] = {}  # 进程内缓存：同一会话复用同一 Agent（含上下文）
 
     async def get_or_create(self, shopping_session_id: str) -> Agent:
+        """取会话 Agent：缓存命中直接返回；否则先尝试恢复磁盘状态，再新建并缓存。"""
         if shopping_session_id not in self._agents:
             restored_state = await self._try_restore(shopping_session_id)
             self._agents[shopping_session_id] = self._main_factory.build(restored_state)
@@ -189,11 +202,13 @@ class SessionRegistry:
         if agent is None:
             return
         try:
+            # model_dump_json：把整个 AgentState（context/summary/tasks_context…）序列化
             await self._session_store.save(shopping_session_id, agent.state.model_dump_json())
         except Exception as err:  # noqa: BLE001
             logger.warning("会话状态落盘失败：%s（%s）", shopping_session_id, err)
 
     async def _try_restore(self, shopping_session_id: str) -> Optional[AgentState]:
+        """三级容错：读失败 → 新会话；无快照 → 新会话；快照损坏 → 新会话。绝不阻断对话。"""
         try:
             raw = await self._session_store.load(shopping_session_id)
         except Exception as err:  # noqa: BLE001 —— 存储不可用时按新会话继续，不阻断对话

@@ -13,6 +13,10 @@ OpenAI 兼容网关）→ OpenAIChatModel(credential=..., model=...)。
        限流等于没做；
     2. 限流回退：实测网关配额池紧张时主模型单发也会 429，退避重试用尽后换用
        备用模型，并发 model.fallback 事件如实告知，不静默降级。
+
+【在全链路里的位置】
+    main_agent.build() 调 create_chat_model → 得到的模型对象负责真正向上游发请求。
+    orchestrator._consume_reply 里收到的 TextBlockDeltaEvent 就是这里的流式分片。
 """
 from __future__ import annotations
 
@@ -37,7 +41,10 @@ logger = logging.getLogger(__name__)
 
 
 class ThrottledChatModel(OpenAIChatModel):
-    """带配额闸门、退避重试与限流回退的 OpenAIChatModel。"""
+    """带配额闸门、退避重试与限流回退的 OpenAIChatModel。
+
+    继承而不是包装，是为了保持 AgentScope 对 model 的调用契约（__call__ 签名）不变。
+    """
 
     def __init__(
         self,
@@ -50,11 +57,11 @@ class ThrottledChatModel(OpenAIChatModel):
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
-        self._throttle = throttle
-        self._fallback = fallback
+        self._throttle = throttle                  # 全局并发/最小间隔闸门
+        self._fallback = fallback                  # 备用模型（配额紧张/重试耗尽时切换）
         self._max_transient_retries = max_transient_retries
         self._retry_base_seconds = retry_base_seconds
-        self._bus = bus
+        self._bus = bus                            # 用于发 model.fallback 事件
 
     async def __call__(  # type: ignore[override]
         self,
@@ -63,24 +70,35 @@ class ThrottledChatModel(OpenAIChatModel):
         tool_choice: Optional[ToolChoice] = None,
         **kwargs: Any,
     ) -> ChatResponse | AsyncGenerator[ChatResponse, None]:
+        """一次模型调用：先拿闸门名额，再决定是「一次性返回」还是「流式移交」。
+
+        关键点：流式时不能在这里释放闸门，否则 return 时流还没被消费完，
+        名额提前释放 = 限流失效。所以把 slot 交给包装生成器，读完再释放。
+        """
         # 手动进出上下文而非 async with：流式分支要把名额移交给包装生成器
         slot = self._throttle.slot()
         await slot.__aenter__()
         try:
             result = await self._call_with_fallback(messages, tools, tool_choice, **kwargs)
         except BaseException:
+            # 异常路径必须自己释放，否则名额永久泄漏
             await slot.__aexit__(*sys.exc_info())
             raise
 
         if not hasattr(result, "__aiter__"):
+            # 非流式（一次性 ChatResponse）：立即释放并记账
             await slot.__aexit__(None, None, None)
             _charge_budget(result)
             return result
+        # 流式：把释放动作推迟到生成器结束
         return self._release_after_stream(slot, result)
 
     @staticmethod
     async def _release_after_stream(slot: Any, stream: Any) -> AsyncGenerator[ChatResponse, None]:
-        """把闸门名额持有到流真正读完（含调用方提前中断的情况）。"""
+        """把闸门名额持有到流真正读完（含调用方提前中断的情况）。
+
+        finally 保证：正常读完 / 上游报错 / 调用方 break 或取消，三种情况都会释放名额。
+        """
         last: Any = None
         try:
             async for chunk in stream:
@@ -105,18 +123,22 @@ class ThrottledChatModel(OpenAIChatModel):
         并发 model.fallback 事件如实告知——**降级不静默**。
         minimal 档额外注入简洁模式提示，压住 Think 长度。
         """
-        tier = current_tier()
+        tier = current_tier()  # 由 budget 模块按剩余 token 计算档位
         if tier != "main":
             hint = minimal_mode_hint()
             if hint:
+                # 在消息列表末尾追加一条 system 提示（不改 system_prompt，避免污染人设）
                 messages = [*messages, Msg(name="system", content=hint, role="system")]
             if self._fallback is not None:
                 logger.info("Token 预算档位 %s，切用备用模型 %s", tier, self._fallback.model)
                 self._publish_budget_tier(tier)
+                # 注意：这里直接调 fallback 模型，不走 ThrottledChatModel 的重试包装
                 return await self._fallback(messages, tools, tool_choice, **kwargs)
+        # 默认路径：交给父类 OpenAIChatModel 真正发请求
         return await super().__call__(messages, tools, tool_choice, **kwargs)
 
     def _publish_budget_tier(self, tier: str) -> None:
+        """预算降级事件：告诉前端「为什么换模型了」。"""
         if self._bus is None or self._fallback is None:
             return
         self._bus.publish(
@@ -137,11 +159,13 @@ class ThrottledChatModel(OpenAIChatModel):
         tool_choice: Optional[ToolChoice],
         **kwargs: Any,
     ) -> ChatResponse | AsyncGenerator[ChatResponse, None]:
+        """瞬时错误重试（最多 max_transient_retries 次）→ 仍失败则切备用模型。"""
         last_error: Optional[BaseException] = None
         for attempt in range(self._max_transient_retries + 1):
             try:
                 return await self._invoke_upstream(messages, tools, tool_choice, **kwargs)
             except BaseException as err:
+                # 非瞬时错误（鉴权错/参数错）不重试，直接抛给上层
                 if not is_transient_error(err):
                     raise
                 last_error = err
@@ -157,11 +181,13 @@ class ThrottledChatModel(OpenAIChatModel):
         if self._fallback is None:
             raise last_error  # type: ignore[misc]
 
+        # 主模型彻底不可用：换备用模型再打一次（这次不再重试）
         logger.warning("模型 %s 重试用尽，回退到 %s：%s", self.model, self._fallback.model, last_error)
         self._publish_fallback(str(last_error))
         return await self._fallback(messages, tools, tool_choice, **kwargs)
 
     def _publish_fallback(self, reason: str) -> None:
+        """限流回退事件（与预算降级共用 model.fallback 事件类型，用 reason 区分）。"""
         if self._bus is None or self._fallback is None:
             return
         session_id = ShoppingContext.current_session_id()
@@ -178,6 +204,8 @@ def _safe_field(source: Any, name: str) -> Any:
     坑：ChatResponse.usage 的 `__getattr__` 对缺失字段抛 **KeyError**，
     而 `getattr(obj, name, default)` 只吃 AttributeError——直接用 getattr 带默认值
     依旧会把 KeyError 抛到主链路，把整轮对话搞成 [error]。实测踩过。
+
+    所以这里用 try/except Exception 全兜住，返回 None 表示取不到。
     """
     if isinstance(source, dict):
         return source.get(name)
@@ -202,6 +230,7 @@ def _charge_budget(response: Any) -> None:
             return
         total = _safe_field(usage, "total_tokens")
         if total is None:
+            # 不同网关字段名不同：Anthropic 用 input/output_tokens，OpenAI 用 prompt/completion_tokens
             prompt = _safe_field(usage, "input_tokens") or _safe_field(usage, "prompt_tokens") or 0
             completion = (
                 _safe_field(usage, "output_tokens")
@@ -220,9 +249,13 @@ def create_chat_model(
     throttle: Optional[GatewayThrottle] = None,
     bus: Optional[TradeEventBus] = None,
 ) -> OpenAIChatModel:
+    """工厂：按配置创建主模型（可选备用模型）。
+
+    stream 默认 True —— 导购要的就是逐 token 输出，否则前端不会看到「逐字出现」。
+    """
     credential = OpenAICredential(
         api_key=settings.llm_api_key,
-        base_url=settings.llm_base_url,
+        base_url=settings.llm_base_url,  # 兼容各类 OpenAI 兼容网关
     )
     common = {
         "credential": credential,
@@ -230,6 +263,7 @@ def create_chat_model(
         # 上下文窗口：压缩触发阈值（ContextConfig.trigger_ratio）按此值比例计算
         "context_size": settings.context_size,
     }
+    # 备用模型：名字与主模型相同则不创建（避免自己回退到自己）
     fallback = (
         OpenAIChatModel(model=settings.llm_fallback_model, **common)
         if settings.llm_fallback_model and settings.llm_fallback_model != settings.llm_model

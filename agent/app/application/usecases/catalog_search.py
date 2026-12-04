@@ -15,6 +15,11 @@
     - 移除 TariffSchedule / ExchangeRateTable / landed_price，价格恒为人民币元；
     - 移除 ship_to 过滤，改为 category_id / is_new / is_hot / 价格区间 / 上架状态；
     - 商品卡直接输出 leomall 的 goods_id 整数字段，BFF 无需再做字段映射。
+
+【读代码主线】execute() 里三个 if 就是三段降级：
+    向量召回成功 → 试 rerank（成功=embedding_rerank，失败=embedding_only）
+    向量召回失败 → 关键词召回（keyword_2gram）
+    最后统一做硬约束过滤 + top_k 截断。
 """
 from __future__ import annotations
 
@@ -44,6 +49,8 @@ def tokenize(text: str) -> set[str]:
 
     leomall 商品名是连续中文（如 "轻奢纯棉刺绣水洗四件套"），
     只靠空格切词会完全失配，必须补 n-gram。
+
+    例：'纯棉四件套' → {纯棉四件套, 纯棉, 棉四, 四件, 件套, 纯棉四, 棉四件, 四件套}
     """
     terms: set[str] = set()
     for chunk in text.lower().split():
@@ -51,6 +58,7 @@ def tokenize(text: str) -> set[str]:
         if chunk.isdigit():
             continue
         terms.add(chunk)
+        # 只对含中文且长度≥2 的片段做 n-gram（英文按空格切已经够用）
         if any("\u4e00" <= ch <= "\u9fff" for ch in chunk) and len(chunk) >= 2:
             terms.update(
                 gram for gram in (chunk[i : i + 2] for i in range(len(chunk) - 1))
@@ -64,6 +72,11 @@ def tokenize(text: str) -> set[str]:
 
 
 class CatalogSearchUseCase:
+    """检索用例：入参 ProductSearchSpec，出参 {hits, total_candidates, recall_strategy, rerank_applied, [filtered_out]}。
+
+    依赖全部走构造注入（可选 None），因此「没有 embedding/rerank 服务」时也能跑关键词链路。
+    """
+
     def __init__(
         self,
         product_repo: ProductRepository,
@@ -77,10 +90,12 @@ class CatalogSearchUseCase:
         self._reranker = reranker
 
     async def execute(self, spec: ProductSearchSpec) -> dict:
-        scored: list[tuple[float, Product]] = []
-        recall_strategy = "keyword_2gram"
+        """执行两阶段召回 + 硬约束过滤，返回可直接下发的结果字典。"""
+        scored: list[tuple[float, Product]] = []   # (分数, 商品) 列表
+        recall_strategy = "keyword_2gram"          # 默认按最保守的策略标注
         rerank_applied = False
 
+        # ---- 一阶段：向量召回（有 embedder + 索引才尝试）----
         if self._embedder is not None and self._vector_index is not None:
             try:
                 scored = await self._vector_recall(spec)
@@ -89,18 +104,21 @@ class CatalogSearchUseCase:
                 logger.warning("向量召回不可用，降级关键词召回：%s", err)
                 scored = []
 
+        # ---- 二阶段：精排（仅在向量召回有结果时）----
         if recall_strategy == "embedding_only" and scored:
             try:
                 scored = await self._rerank(spec, scored)
                 recall_strategy = "embedding_rerank"
                 rerank_applied = True
             except Exception as err:  # noqa: BLE001
+                # rerank 失败不算错：保留向量分排序，策略标 embedding_only
                 logger.warning("rerank 不可用，按向量分排序：%s", err)
         elif not scored:
+            # 向量召回为空/失败 → 关键词 2-gram 兜底
             scored = await self._keyword_recall(spec)
             recall_strategy = "keyword_2gram"
 
-        # 硬约束过滤 + top_k 截断（硬约束走结构化过滤，不交给模型）
+        # ---- 硬约束过滤 + top_k 截断（硬约束走结构化过滤，不交给模型）----
         filtered: list[tuple[float, Product]] = []
         filtered_out: list[dict] = []
         for score, product in scored:
@@ -108,12 +126,13 @@ class CatalogSearchUseCase:
             if reason is None:
                 filtered.append((score, product))
             elif len(filtered_out) < _FILTERED_OUT_LIMIT:
+                # 只保留前 3 条被拒摘要：足够让模型解释「有货但超预算」
                 filtered_out.append(self._to_rejected(product, reason))
 
         hits = [self._to_card(score, product) for score, product in filtered[: spec.top_k]]
         result = {
             "hits": hits,
-            "total_candidates": len(filtered),
+            "total_candidates": len(filtered),  # 过滤后总数（可能 > len(hits)）
             "recall_strategy": recall_strategy,
             "rerank_applied": rerank_applied,
         }
@@ -123,23 +142,27 @@ class CatalogSearchUseCase:
         return result
 
     def _reject_reason(self, product: Product, spec: ProductSearchSpec) -> Optional[str]:
-        """返回硬约束拒绝原因，None 表示通过。"""
+        """返回硬约束拒绝原因，None 表示通过。
+
+        顺序对应文档里的「上架/类目/价格区间/新品/热卖」五道硬约束。
+        """
         if not product.is_on_sale:
-            return "off_sale"
+            return "off_sale"                                          # 已下架
         if spec.category_id is not None and product.category_id != spec.category_id:
-            return "category_mismatch"
+            return "category_mismatch"                                 # 类目不符
         if spec.price_max_major is not None and product.retail_price > spec.price_max_major:
-            return "over_price_cap"
+            return "over_price_cap"                                    # 超预算上限
         if spec.price_min_major is not None and product.retail_price < spec.price_min_major:
-            return "under_price_floor"
+            return "under_price_floor"                                 # 低于价格下限
         if spec.is_new is True and not product.is_new:
-            return "not_new"
+            return "not_new"                                           # 要求新品但不是
         if spec.is_hot is True and not product.is_hot:
-            return "not_hot"
+            return "not_hot"                                           # 要求热卖但不是
         return None
 
     @staticmethod
     def _to_rejected(product: Product, reason: str) -> dict:
+        """被拒候选的摘要（给模型解释用，不展示给买家）。"""
         return {
             "goods_id": int(product.product_id),
             "name": product.name,
@@ -152,10 +175,15 @@ class CatalogSearchUseCase:
     # ---- 一阶段：向量召回 ----
 
     async def _vector_recall(self, spec: ProductSearchSpec) -> list[tuple[float, Product]]:
+        """query → embedding → 向量库 top_n → 用 id 还原 Product 聚合。
+
+        向量库只存 id + 向量，商品详情始终以 Repository 为准（避免两份数据漂移）。
+        """
         embedding = await self._embedder.embed(spec.normalized_query)
         vector_hits = await self._vector_index.search(embedding, top_n=_RECALL_TOP_N)
         products = await self._product_repo.find_by_ids([hit.product_id for hit in vector_hits])
         by_id = {product.product_id: product for product in products}
+        # 用 by_id[...] 取值时先判存在（if hit.product_id in by_id），防止索引里有已删除商品
         return [
             (hit.score, by_id[hit.product_id])
             for hit in vector_hits
@@ -169,10 +197,12 @@ class CatalogSearchUseCase:
         spec: ProductSearchSpec,
         scored: list[tuple[float, Product]],
     ) -> list[tuple[float, Product]]:
+        """用 cross-encoder 重排：documents 是每个商品的 searchable_text（名称+简介+属性）。"""
         if self._reranker is None:
-            raise RuntimeError("Reranker 未配置")
+            raise RuntimeError("Reranker 未配置")  # 由上层 catch 后降级为 embedding_only
         documents = [product.searchable_text() for _, product in scored]
         rerank_scores = await self._reranker.rerank(spec.normalized_query, documents)
+        # 用 enumerate 对齐：rerank_scores[i] 对应 scored[i] 的商品
         reranked = [(rerank_scores[i], product) for i, (_, product) in enumerate(scored)]
         reranked.sort(key=lambda pair: pair[0], reverse=True)
         return reranked
@@ -180,6 +210,7 @@ class CatalogSearchUseCase:
     # ---- 兜底：关键词召回 ----
 
     async def _keyword_recall(self, spec: ProductSearchSpec) -> list[tuple[float, Product]]:
+        """全量商品逐条打分（离线快照通常几千条，够用；量再大应换倒排索引）。"""
         query_terms = tokenize(spec.normalized_query)
         candidates: list[tuple[float, Product]] = []
         for product in await self._product_repo.list_all():
@@ -191,6 +222,11 @@ class CatalogSearchUseCase:
 
     @staticmethod
     def _keyword_score(query_terms: set[str], product: Product, spec: ProductSearchSpec) -> float:
+        """关键词得分 = 命中词数 + 名称加权 + 品类槽位加权。
+
+        权重设计意图：名称命中比简介/详情命中更可信（×2），
+        品类槽位命中又比全文命中更可信（+3），保证「槽位过滤」优先于「碰巧含词」。
+        """
         doc_terms = tokenize(product.searchable_text())
         matched = query_terms & doc_terms
         if not matched:
@@ -210,6 +246,7 @@ class CatalogSearchUseCase:
 
     @staticmethod
     def _to_card(score: float, product: Product) -> dict:
+        """在 Product.to_card() 的基础上补 score 与币种，字段名与 Java 的 snake→camel 映射对齐。"""
         card = product.to_card()
         card["score"] = round(score, 4)
         card["currency"] = "CNY"
