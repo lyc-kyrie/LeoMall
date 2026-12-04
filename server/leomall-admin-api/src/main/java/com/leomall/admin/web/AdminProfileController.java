@@ -5,6 +5,8 @@ import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+import com.leomall.admin.security.AdminPasswordPolicy;
 import com.leomall.core.util.JacksonUtil;
 import com.leomall.core.util.ResponseUtil;
 import com.leomall.core.util.bcrypt.BCryptPasswordEncoder;
@@ -17,6 +19,8 @@ import com.leomall.db.domain.LeomallNoticeAdmin;
 import com.leomall.db.service.LeomallAdminService;
 import com.leomall.db.service.LeomallNoticeAdminService;
 import com.leomall.db.service.LeomallNoticeService;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpSession;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.util.StringUtils;
 import org.springframework.validation.annotation.Validated;
@@ -45,7 +49,7 @@ public class AdminProfileController {
 
     @PreAuthorize("isAuthenticated()")
     @PostMapping("/password")
-    public Object create(@RequestBody String body) {
+    public Object create(@RequestBody String body, HttpServletRequest request) {
         String oldPassword = JacksonUtil.parseString(body, "oldPassword");
         String newPassword = JacksonUtil.parseString(body, "newPassword");
         if (StringUtils.isEmpty(oldPassword)) {
@@ -67,6 +71,19 @@ public class AdminProfileController {
         admin.setPassword(encodedNewPassword);
 
         adminService.updateById(admin);
+
+        // P0-3：改密成功后同步解除会话标记，admin 之后可正常访问业务接口。
+        // 同时把更新过密码哈希的 SecurityContext 显式写回会话：
+        // Redis 会话存的是序列化副本，只改内存里的 principal 不会持久化，
+        // 下一个请求反序列化回来的仍是旧哈希，会导致拦截器继续判定为初始密码。
+        HttpSession session = request.getSession(false);
+        if (session != null) {
+            session.setAttribute(AdminPasswordPolicy.SESSION_KEY, Boolean.FALSE);
+            session.setAttribute(
+                    HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY,
+                    SecurityContextHolder.getContext());
+        }
+
         return ResponseUtil.ok();
     }
 

@@ -5,11 +5,14 @@ import org.apache.commons.logging.LogFactory;
 import com.leomall.core.system.SystemConfig;
 import com.leomall.core.util.ResponseUtil;
 import com.leomall.db.domain.LeomallCategory;
+import com.leomall.db.domain.LeomallCoupon;
+import com.leomall.db.domain.LeomallCouponUser;
 import com.leomall.db.domain.LeomallGoods;
 import com.leomall.db.service.*;
 import com.leomall.wx.annotation.LoginUser;
 import com.leomall.wx.service.HomeCacheManager;
 import com.leomall.wx.service.WxGrouponRuleService;
+import com.leomall.wx.vo.HomeCouponVo;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,10 +21,13 @@ import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.validation.constraints.NotNull;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
 /**
  * 首页服务
@@ -52,6 +58,9 @@ public class WxHomeController {
 
     @Autowired
     private LeomallCouponService couponService;
+
+    @Autowired
+    private LeomallCouponUserService couponUserService;
 
     private final static ArrayBlockingQueue<Runnable> WORK_QUEUE = new ArrayBlockingQueue<>(9);
 
@@ -88,12 +97,8 @@ public class WxHomeController {
 
         Callable<List> channelListCallable = () -> categoryService.queryChannel();
 
-        Callable<List> couponListCallable;
-        if(userId == null){
-            couponListCallable = () -> couponService.queryList(0, 3);
-        } else {
-            couponListCallable = () -> couponService.queryAvailableList(userId,0, 3);
-        }
+        // 首页券区：始终返回全部可领券，登录用户额外带 claimed 标记（已领取的置灰而不是剔除）
+        Callable<List> couponListCallable = () -> homeCouponList(userId);
 
 
         Callable<List> newGoodsListCallable = () -> goodsService.queryByNew(0, SystemConfig.getNewLimit());
@@ -150,6 +155,40 @@ public class WxHomeController {
 //            executorService.shutdown();
 //        }
         return ResponseUtil.ok(entity);
+    }
+
+    /**
+     * 首页优惠券区数据。
+     *
+     * 历史上登录态走 queryAvailableList，会把已领取的券从结果里剔除，
+     * 一旦用户把可领券领完，couponList 就变成空数组，页面只剩一个「优惠券」标题。
+     * 现在改为返回全部可领券，并用 claimed 标记已领取的券，由前端置灰展示。
+     */
+    private List<HomeCouponVo> homeCouponList(Integer userId) {
+        List<LeomallCoupon> coupons = couponService.queryList(0, 3);
+
+        Set<Integer> claimedIds = Collections.emptySet();
+        if (userId != null) {
+            // 不看 couponUser 的状态：已使用/已过期的券同样不应再显示为「可领取」
+            claimedIds = couponUserService.queryAllIgnoreStatus(userId).stream()
+                    .map(LeomallCouponUser::getCouponId)
+                    .collect(Collectors.toSet());
+        }
+
+        List<HomeCouponVo> couponVoList = new ArrayList<>(coupons.size());
+        for (LeomallCoupon coupon : coupons) {
+            HomeCouponVo vo = new HomeCouponVo();
+            vo.setId(coupon.getId());
+            vo.setName(coupon.getName());
+            vo.setDesc(coupon.getDesc());
+            vo.setTag(coupon.getTag());
+            vo.setDays(coupon.getDays());
+            vo.setDiscount(coupon.getDiscount());
+            vo.setMin(coupon.getMin());
+            vo.setClaimed(claimedIds.contains(coupon.getId()));
+            couponVoList.add(vo);
+        }
+        return couponVoList;
     }
 
     private List<Map> getCategoryList() {

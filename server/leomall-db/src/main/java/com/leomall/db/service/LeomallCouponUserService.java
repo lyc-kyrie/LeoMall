@@ -68,6 +68,16 @@ public class LeomallCouponUserService {
         return queryList(userId, null, CouponUserConstant.STATUS_USABLE, null, null, "add_time", "desc");
     }
 
+    /**
+     * 查询用户的全部领券记录（不按状态过滤）。
+     *
+     * 首页券区需要判断「这张券该用户是否已经领过」，即使券已被使用或过期，
+     * 也不应再显示成可领取，否则领取接口会返回 740「优惠券已经领取过」。
+     */
+    public List<LeomallCouponUser> queryAllIgnoreStatus(Integer userId) {
+        return queryList(userId, null, null, null, null, null, null);
+    }
+
     public LeomallCouponUser queryOne(Integer userId, Integer couponId) {
         List<LeomallCouponUser> couponUserList = queryList(userId, couponId, CouponUserConstant.STATUS_USABLE, 1, 1, "add_time", "desc");
         if(couponUserList.size() == 0){

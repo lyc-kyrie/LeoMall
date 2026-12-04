@@ -9,6 +9,8 @@ public class AdminResponseCode {
     public static final Integer ADMIN_INVALID_ACCOUNT = 605;
     public static final Integer ADMIN_INVALID_KAPTCHA = 606;
     public static final Integer ADMIN_INVALID_KAPTCHA_REQUIRED = 607;
+    // P0-3：初始弱口令未修改，业务接口一律拒绝（仅放行登录/验证码/用户信息/改密/登出）
+    public static final Integer ADMIN_PASSWORD_CHANGE_REQUIRED = 608;
     public static final Integer GOODS_UPDATE_NOT_ALLOWED = 610;
     public static final Integer GOODS_NAME_EXIST = 611;
     public static final Integer ORDER_CONFIRM_NOT_ALLOWED = 620;

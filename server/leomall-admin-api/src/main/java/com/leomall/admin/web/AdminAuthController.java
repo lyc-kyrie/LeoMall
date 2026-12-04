@@ -15,12 +15,12 @@ import org.springframework.security.web.context.HttpSessionSecurityContextReposi
 import com.leomall.admin.service.LogHelper;
 import com.leomall.admin.security.AdminAccountException;
 import com.leomall.admin.security.AdminLoginGuard;
+import com.leomall.admin.security.AdminPasswordPolicy;
 import com.leomall.admin.util.Permission;
 import com.leomall.admin.util.PermissionUtil;
 import com.leomall.core.util.IpUtil;
 import com.leomall.core.util.JacksonUtil;
 import com.leomall.core.util.ResponseUtil;
-import com.leomall.core.util.bcrypt.BCryptPasswordEncoder;
 import com.leomall.db.domain.LeomallAdmin;
 import com.leomall.db.service.LeomallAdminService;
 import com.leomall.db.service.LeomallPermissionService;
@@ -142,9 +142,11 @@ public class AdminAuthController {
 
         logHelper.logAuthSucceed("登录");
 
-        // P0-3：仍在使用初始弱口令时，标记前端强制跳转修改密码页
-        BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
-        boolean mustChangePassword = encoder.matches("admin123", admin.getPassword());
+        // P0-3：仍在使用初始弱口令时，登录成功即把标记写入会话（唯一事实来源）
+        // 之后 /auth/info 与 AdminPasswordChangeRequiredInterceptor 都读这个标记，
+        // 前端不再自行用 sessionStorage 维护，避免「新窗口可绕过 / 改密后仍被锁」。
+        boolean mustChangePassword = AdminPasswordPolicy.isInitialPassword(admin.getPassword());
+        request.getSession().setAttribute(AdminPasswordPolicy.SESSION_KEY, mustChangePassword);
 
         // userInfo
         Map<String, Object> adminInfo = new HashMap<String, Object>();
@@ -172,13 +174,28 @@ public class AdminAuthController {
 
     @PreAuthorize("isAuthenticated()")
     @GetMapping("/info")
-    public Object info() {
+    public Object info(HttpServletRequest request) {
         Authentication currentUser = SecurityContextHolder.getContext().getAuthentication();
         LeomallAdmin admin = (LeomallAdmin) currentUser.getPrincipal();
 
         Map<String, Object> data = new HashMap<>();
         data.put("name", admin.getUsername());
         data.put("avatar", admin.getAvatar());
+
+        // P0-3：把「是否仍为初始密码」作为用户信息的一部分下发，
+        // 前端 GetUserInfo 据此同步 store，刷新/换窗口/别处改密都能对齐。
+        HttpSession session = request.getSession(false);
+        Object cached = session == null ? null : session.getAttribute(AdminPasswordPolicy.SESSION_KEY);
+        boolean mustChangePassword;
+        if (cached instanceof Boolean) {
+            mustChangePassword = (Boolean) cached;
+        } else {
+            mustChangePassword = AdminPasswordPolicy.isInitialPassword(admin.getPassword());
+            if (session != null) {
+                session.setAttribute(AdminPasswordPolicy.SESSION_KEY, mustChangePassword);
+            }
+        }
+        data.put("mustChangePassword", mustChangePassword);
 
         Integer[] roleIds = admin.getRoleIds();
         Set<String> roles = roleService.queryByIds(roleIds);

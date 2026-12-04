@@ -1,17 +1,26 @@
 # 智能导购 Agent（外部 Python 服务）接入配置
 # 该服务只监听 127.0.0.1，由 Spring Boot 作为 BFF 转发，不直接暴露给用户端。
+#
+# 读这份配置的顺序建议：
+#   leomall.jwt-secret        → 用户端 JWT 验签（LoginUserHandlerMethodArgumentResolver 用）
+#   leomall.agent.base-url    → AgentGateway 调 Python 的地址（回环地址，不对外）
+#   leomall.agent.internal-token → 服务间鉴权（必须与 agent/.env 的 INTERNAL_API_TOKEN 完全一致）
+#   leomall.agent.read-timeout / chat.async-timeout-ms → 两级超时（前者管 TCP 读，后者管 Servlet 异步）
 leomall:
   # 用户端 JWT 签名密钥（P0-1）：必须由环境变量 LEOMALL_JWT_SECRET 注入，
   # >=32 字符强随机串；未配置应用拒绝启动。更换密钥即令存量 token 全部失效。
   jwt-secret: ${LEOMALL_JWT_SECRET:}
   agent:
+    # Python FastAPI 的地址；容器部署时改成服务名（如 http://leomall-agent:8000）
     base-url: http://127.0.0.1:8000
     # 必须与 leomall-agent 的 INTERNAL_API_TOKEN 一致；留空则不发送。
     # 不提供任何默认值（P0-6）：默认值会随 jar 分发等于公开凭据。
     # 开发/生产都用环境变量 LEOMALL_AGENT_INTERNAL_TOKEN 注入，两侧保持一致。
     internal-token: ${LEOMALL_AGENT_INTERNAL_TOKEN:}
+    # 建立 TCP 连接的超时：回环地址，3s 足够；慢说明 Python 进程没起来或负载极高
     connect-timeout-ms: ${LEOMALL_AGENT_CONNECT_TIMEOUT_MS:3000}
     # 阶段2C：60s → 45s（审计 P1-8「更短超时」），可环境变量覆盖
+    # 注意：它必须小于 chat.async-timeout-ms（55s），否则异步超时会先于读超时触发，错误归因会失真
     read-timeout-ms: ${LEOMALL_AGENT_READ_TIMEOUT_MS:45000}
     # 产品决策 2026-11-25：推荐上限 4（Python 工具/合并层与 Java 卡片层同步钳制）
     top-k: 4
@@ -21,4 +30,5 @@ leomall:
     chat:
       threads: ${LEOMALL_AGENT_CHAT_THREADS:16}
       queue-capacity: ${LEOMALL_AGENT_CHAT_QUEUE:64}
+      # 55s = 3s 连接 + 45s 读 + 约 7s 主库校验/落库/网络抖动的余量
       async-timeout-ms: ${LEOMALL_AGENT_CHAT_ASYNC_TIMEOUT_MS:55000}
