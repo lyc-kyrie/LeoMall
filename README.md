@@ -18,7 +18,6 @@
 ## 技术栈
 
 - 后端：Spring Boot 3.4.5 / Java 17 / Maven / MyBatis / Spring Security 6 + Spring Session / Druid / MySQL 8
-  （阶段2B 已完成 jakarta 迁移与 Shiro→Spring Security 替换；阶段2C 已完成导购聊天异步化；下一步阶段2D：前端 Vue3 升级）
 - 前端：Vue2 + vue-cli 3（webpack4），管理后台 Element UI 2.x，H5 Vant2
 - Agent：Python 3.11、FastAPI、AgentScope 2.x、Qdrant（可选）、SQLite
 
@@ -36,14 +35,14 @@ mysql -uroot -p --default-character-set=utf8mb4 leomall < sql/leomall_data.sql
 
 ### 2. 后端
 
-**启动前必须配置以下环境变量**（P0 安全修复后为必填项）：
+**启动前必须配置以下环境变量**：
 
 | 环境变量 | 说明 |
 |---|---|
 | `LEOMALL_JWT_SECRET` | 用户端 JWT 签名密钥，≥32 字符强随机串（可用 `openssl rand -hex 32` 生成）。**未配置后端拒绝启动**；更换后所有已登录用户 token 失效，需重新登录 |
 | `LEOMALL_AGENT_INTERNAL_TOKEN` | Java BFF 与导购 Agent 的共享令牌，必须与 `agent/.env` 的 `INTERNAL_API_TOKEN` 一致；未配置时导购聊天不可用 |
 
-按需配置（P1 修复后新增，不用对应功能可留空）：
+按需配置：
 
 | 环境变量 | 说明 |
 |---|---|
@@ -72,7 +71,7 @@ java -jar server/leomall-all/target/leomall-all-0.1.0-exec.jar --server.port=808
 
 **启动工作目录统一为项目根目录**：日志写入根目录 `logs/`，本地上传写入根目录 `storage/`。不要 `cd server` 后启动，否则会在 `server/` 下生成第二套运行目录。
 
-需 **JDK 17+**（阶段2B 起编译目标 17，Boot 3.x 最低要求）；若环境变量存在 `SERVER__PORT`，启动前先 `unset SERVER__PORT`。
+需 **JDK 17+**；若环境变量存在 `SERVER__PORT`，启动前先 `unset SERVER__PORT`。
 
 ### 3. 前端
 
@@ -160,7 +159,4 @@ docker compose --profile cache --profile queue up -d --build
 
 后端 REST 前缀统一为 `/leomall/admin/**` 与 `/leomall/wx/**`，前端代理与 Spring Security 权限串已同步。
 
-## 说明
 
-本项目为二次开发整合版本。第三方依赖自带的版权声明随其源码保留；
-根目录 LICENSE 为项目自身声明。
