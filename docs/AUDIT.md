@@ -688,3 +688,66 @@ springdoc 2.x、JUnit5 + mockito5、移除循环依赖过渡开关。前端零�
 2. 线程池默认 16/64 为单实例经验值，生产按 Agent 容量与实例数调参；
    多实例下每实例独立池，全局在途仍由网关信号量（≤20/实例）与熔断兜底。
 3. 限流 6/分、日 100、并发 2 沿用 P1-8，未改动；H5 与 Agent Python 侧零改动。
+
+## 十三、阶段2D：前端 Vue3 + Vite 迁移（2026-11-24 完成，2026-12-08 回填）
+
+> 回填说明：2D 执行期间未同步写入本报告，逐日细节与截屏证据见 `docs/DESIGN-2D.md` 第七~十一节。
+> 本节只归档结果、验证与遗留，不重写历史章节。
+> 范围：纯表现层 + 构建链，不改后端接口、错误码、路由语义与状态结构。
+
+### 13.1 迁移结果
+
+| 端 | 迁移前 | 迁移后 | 规模 | 验收截图 |
+|---|---|---|---|---|
+| h5 | Vue 2.5.17 + Vant 2.0.6 + vue-cli3/webpack4 | Vue 3.5 + Vant 4.9 + Vite 5 | 迁移基线 50 个单文件组件，现 55 个（含骨架/空态/错误态/商品卡四个新增基元） | `design-shots/2d1-*`、`2d2-*`、`2d3-*` 共 25 张 |
+| admin | Vue 2.6.10 + Element UI 2.15.6 + echarts 4 | Vue 3.5 + Element Plus 2.9 + Vite 5 + echarts 5 | 71 个单文件组件 | `design-shots/2d4-*`、`2d5-*` 共 12 张 |
+
+设计 token 单源 `design/tokens.css`：h5 品牌红 `#D93A3A` + 480px 内容壳；admin 主色按用户
+2026-11-24 反转拍板**保留蓝 `#1890ff`**（DESIGN-2D 第六节的红方案已被覆盖，以代码为准）。
+
+### 13.2 五个子期
+
+| 子期 | 范围 | 关键落地 | 验证 |
+|---|---|---|---|
+| 2D-1 | h5 工程迁移 + 壳/登录/首页 | `vite.config.js`（ESM + proxy 剥 Origin）、`main.js` createApp、router4 hash、store4；Vant2→4 断点移植（函数式 toast、`#default` slot、去掉 `.native`、`v-model` 拆分、`goods-action→action-bar`）；**Vant4 无 Sku** → 详情规格弹层自绘；tokens 单源；删除 `_vant-theme.scss` | 10 张截屏；加购/选规格/结算冒烟；控制台零错误 |
+| 2D-2 | 分类/搜索/详情 + 三态基元 | 新增 `skeleton-block`、`empty-state`、`error-state`、`goods-card`；分类左轨/子类卡；搜索热搜与历史；详情骨架屏 + 价格卡 + 规格卡 | 9 张截屏（含 loading/error/empty） |
+| 2D-3 | 购物车/结算/我的 + AgentChat | 购物车白卡/stepper/滑动删除/空态；结算地址卡与金额明细；我的红渐变头 + 四宫格；AgentChat 气泡规范 + 历史抽屉 + 推荐商品卡 | 6 张截屏；真实 Agent 对话与历史切换 |
+| 2D-4 | admin 工程迁移 + 登录/框架/仪表盘 | Element UI→Plus、echarts4→5；浅色侧栏/胶囊 TagsView；登录白卡 + 验证码容器；仪表盘 KPI 4 卡 + 双趋势图 | 构建 18.4s；登录/强制改密/仪表盘/列表/折叠/外链 6 张截屏 |
+| 2D-5 | 列表/表单通用规范 + AI 页 | 全局 `list-page.scss`（筛选卡/表格容器/斑马纹/空态/分页右对齐）、`form-page.scss`（分组卡 + sticky 操作条）；仪表盘补待办/最近订单/AI 入口；会话时间线气泡与转化漏斗 | 构建 20.2s；6 张截屏；xlsx 导出冒烟 |
+
+### 13.3 迁移中修复的阻断与缺陷（择要）
+
+| # | 问题 | 修复 |
+|---|---|---|
+| 1 | 机械替换产生的孤儿 `<template #footer>`，Vue3 编译器崩溃 | 还原为普通 div（`promotion/topicCreate.vue`、`topicEdit.vue`） |
+| 2 | `@vue/shared` 被 npm 嵌套，Rollup 解析失败 | 显式声明 `@vue/shared` |
+| 3 | `path` 浏览器不可用，path-browserify 依赖 `process.cwd()` 运行时报错 | 自写纯浏览器 `utils/route-path.js` |
+| 4 | 外链路由顶级 path 无 `/` 前缀，`addRoute` 抛错中断权限守卫 | 父路由改 `/external-link`，URL 移 `meta.link` |
+| 5 | `h('svg-icon')` 字符串标签不解析组件，侧栏 17 个图标丢失 | 改 `h(SvgIcon)` 传组件对象 |
+| 6 | 渲染期写响应式行数据导致 ElTableBody 无限递归更新 | 改纯函数 `return [url]` |
+| 7 | `keep-alive` 双分支同组件，Vue3 报 `deactivate is not a function` | 单分支 + `include` + 视图补 name |
+| 8 | Vant4 移除 `van-panel`、主入口不再导出 Sku | 自绘面板头行；规格弹层自绘 + 未选规格/无库存守卫 |
+| 9 | `AppMain` `overflow:hidden` 使 sticky 失效 | 改 `overflow:clip` |
+| 10 | 详情路由参数切换复用组件不刷新 | `watch: itemId` 重置并重载 |
+
+### 13.4 验证
+
+- 双端 `npm run build` 通过（admin 18.4s→复跑 20.2s；h5 同构），控制台零错误、无 unhandledrejection。
+- admin 运行时（本机 MySQL + Boot 3.4.5 exec jar + Vite dev 9527）：错码 606、错密通知、验证码自动刷新；
+  P0-3 强制改密全链路（种子口令登录 → 守卫跳改密页 → 改密成功 → 放行仪表盘）；仪表盘/列表 238 条/折叠/外链正常。
+- h5 运行时：登录、首页、分类、搜索、详情、购物车、结算、我的、AgentChat（含历史抽屉与推荐卡）。
+- 截屏证据统一在 `docs/design-shots/2d*`，共 37 张。
+
+### 13.5 与第十二节的差异（现状补充）
+
+第十二节记录时导购只有同步 `/chat`；2D 期间 H5 已增加 **SSE 流式入口**
+`POST /leomall/wx/agent/chat/stream`（`WxAgentController:183`），nginx 以 `proxy_buffering off`
+保证逐 token 下发，同步 `/chat` 仍保留。BFF 的返回契约（sessionId/reply/recommendations）未变，
+2C 的异步与限流结论仍然有效。
+
+### 13.6 遗留（已转入 `docs/PHASE2D-2E-CHECKLIST.md`）
+
+1. 仪表盘「库存预警」待办卡缺后端端点（原 2D-5 留白）→ 清单 2D-C2。
+2. PageHeader 标题描述区未逐页接入（面包屑已承担定位）→ 清单 2D-C3，低优先。
+3. token 硬编码审计未做（旧样式仍有散落色值）→ 清单 2D-C4，只出基线。
+4. 本阶段只动表现层；未引入 CSP、未改 token 存储方式，归 2E 的 G3/前端配套。
