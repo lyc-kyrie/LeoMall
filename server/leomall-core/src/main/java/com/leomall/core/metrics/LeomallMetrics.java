@@ -32,6 +32,8 @@ public class LeomallMetrics {
     public static final String COUPON_MARK_USED = "leomall_coupon_mark_used";
     /** 支付回调：result=ok|duplicate|amount_mismatch|not_found|conflict|sign_fail */
     public static final String PAY_NOTIFY = "leomall_pay_notify";
+    /** 0 元单：应付金额为 0 的订单（券/积分把价格抵完），异常时通常是定价或越权信号 */
+    public static final String ORDER_ZERO_AMOUNT = "leomall_order_zero_amount";
     /** 导购聊天：result=ok|timeout|busy|ratelimited|unlogin|bad_request|agent_error|error|client_disconnect */
     public static final String AGENT_CHAT = "leomall_agent_chat";
     /** 登录失败：tag scope=admin|wx */
@@ -80,6 +82,11 @@ public class LeomallMetrics {
     /** 支付回调处理结果（金额不符/重复通知/订单不存在都要能单独告警） */
     public void payNotify(String result) {
         increment(PAY_NOTIFY, result);
+    }
+
+    /** 0 元单计数（下单时应付金额为 0） */
+    public void zeroAmountOrder() {
+        increment(ORDER_ZERO_AMOUNT, "zero");
     }
 
     /**

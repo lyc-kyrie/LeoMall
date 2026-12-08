@@ -437,6 +437,11 @@ public class WxOrderService {
         order.setIntegralPrice(integralPrice);
         order.setOrderPrice(orderTotalPrice);
         order.setActualPrice(actualPrice);
+        // O2/O6：0 元单单独计数。券/积分抵满是正常场景，但短时间激增通常意味着
+        // 定价错误、越权用券或刷单，告警规则盯的是「增量」而不是「有没有」。
+        if (actualPrice.compareTo(BigDecimal.ZERO) == 0) {
+            metrics.zeroAmountOrder();
+        }
 
         // 有团购
         if (grouponRules != null) {

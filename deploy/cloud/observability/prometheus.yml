@@ -1,0 +1,23 @@
+# Prometheus 抓取配置（阶段 2E / O5）
+# 只抓容器内网：backend 的管理端点 8081 不映射到宿主机，对外仍只有 nginx 80。
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: leomall-single-node
+
+rule_files:
+  # 显式列文件而不是通配：同目录下的 *_test.yml 只给 promtool 用，
+  # Prometheus 不能把它当规则加载（没有 groups 会直接启动失败）。
+  - /etc/prometheus/rules/leomall-alerts.yml
+
+scrape_configs:
+  - job_name: leomall-backend
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["backend:8081"]
+        labels:
+          app: leomall
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

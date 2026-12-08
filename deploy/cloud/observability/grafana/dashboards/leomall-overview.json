@@ -1,0 +1,165 @@
+{
+  "annotations": { "list": [] },
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "总 QPS（1m）",
+      "datasource": { "type": "prometheus", "uid": "leomall-prom" },
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(http_server_requests_seconds_count[1m]))",
+          "legendFormat": "qps",
+          "datasource": { "type": "prometheus", "uid": "leomall-prom" }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "reqps", "decimals": 2, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] } },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area", "textMode": "value" }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "5xx 占比（5m）",
+      "datasource": { "type": "prometheus", "uid": "leomall-prom" },
+      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(http_server_requests_seconds_count{status=~\"5..\"}[5m])) / clamp_min(sum(rate(http_server_requests_seconds_count[5m])), 0.001)",
+          "legendFormat": "5xx",
+          "datasource": { "type": "prometheus", "uid": "leomall-prom" }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit", "decimals": 2, "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 0.01 }, { "color": "red", "value": 0.05 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "导购聊天 P95（10m）",
+      "datasource": { "type": "prometheus", "uid": "leomall-prom" },
+      "gridPos": { "h": 6, "w": 6, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(leomall_agent_chat_duration_seconds_bucket[10m])))",
+          "legendFormat": "p95",
+          "datasource": { "type": "prometheus", "uid": "leomall-prom" }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s", "decimals": 1, "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 20 }, { "color": "red", "value": 30 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "熔断打开次数（5m）",
+      "datasource": { "type": "prometheus", "uid": "leomall-prom" },
+      "gridPos": { "h": 6, "w": 6, "x": 18, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(leomall_agent_circuit_open_total[5m]))",
+          "legendFormat": "open",
+          "datasource": { "type": "prometheus", "uid": "leomall-prom" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "decimals": 0 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "下单结果（5m rate）",
+      "datasource": { "type": "prometheus", "uid": "leomall-prom" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(leomall_order_submit_total[5m]))",
+          "legendFormat": "{{result}}",
+          "datasource": { "type": "prometheus", "uid": "leomall-prom" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "导购聊天结果（5m rate）",
+      "datasource": { "type": "prometheus", "uid": "leomall-prom" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(leomall_agent_chat_total[5m]))",
+          "legendFormat": "{{result}}",
+          "datasource": { "type": "prometheus", "uid": "leomall-prom" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "安全信号：登录失败 / 支付异常 / 0 元单",
+      "datasource": { "type": "prometheus", "uid": "leomall-prom" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 14 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (increase(leomall_login_failure_total[5m]))",
+          "legendFormat": "login_fail/{{result}}",
+          "datasource": { "type": "prometheus", "uid": "leomall-prom" }
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (result) (increase(leomall_pay_notify_total{result!=\"ok\"}[5m]))",
+          "legendFormat": "pay/{{result}}",
+          "datasource": { "type": "prometheus", "uid": "leomall-prom" }
+        },
+        {
+          "refId": "C",
+          "expr": "sum(increase(leomall_order_zero_amount_total[5m]))",
+          "legendFormat": "zero_amount_order",
+          "datasource": { "type": "prometheus", "uid": "leomall-prom" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "bars", "fillOpacity": 30, "lineWidth": 1 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["lastNotNull", "max"] }, "tooltip": { "mode": "multi" } }
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["leomall", "observability"],
+  "templating": { "list": [] },
+  "time": { "from": "now-6h", "to": "now" },
+  "timepicker": {},
+  "timezone": "Asia/Shanghai",
+  "title": "LeoMall 总览",
+  "uid": "leomall-overview",
+  "version": 1
+}

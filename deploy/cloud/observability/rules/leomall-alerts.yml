@@ -1,0 +1,98 @@
+# LeoMall 告警规则（阶段 2E / O6）
+# 指标口径见 server/leomall-core/.../metrics/LeomallMetrics.java 与
+# docs/PHASE2D-2E-CHECKLIST.md 的 O2 记录。所有 Timer 统一导出为 *_duration_seconds。
+groups:
+  - name: leomall-availability
+    rules:
+      - alert: LeomallBackendDown
+        expr: up{job="leomall-backend"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "后端管理端点抓不到（{{ $labels.instance }}）"
+          description: "连续 2 分钟 up=0：进程挂了、management 端口被占或 /actuator/prometheus 被安全组拦。"
+
+      - alert: LeomallHttp5xxRateHigh
+        expr: |
+          sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(http_server_requests_seconds_count[5m])), 0.001) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "5xx 占比超过 5%"
+          description: "近 5 分钟 5xx 比例 {{ $value | humanizePercentage }}，先看 error 日志与 traceId。"
+
+  - name: leomall-business
+    rules:
+      - alert: LeomallZeroAmountOrder
+        expr: sum(increase(leomall_order_zero_amount_total[10m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "出现 0 元订单"
+          description: "10 分钟内新增 {{ $value }} 笔应付为 0 的订单：核对券/积分抵扣与定价，警惕越权用券或刷单。"
+
+      - alert: LeomallLoginFailureBurst
+        expr: sum(increase(leomall_login_failure_total[5m])) > 30
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "登录失败激增"
+          description: "5 分钟失败 {{ $value }} 次（admin/wx），疑似撞库或客户端签名/密码口径变更。"
+
+      - alert: LeomallPayNotifyAbnormal
+        expr: sum(increase(leomall_pay_notify_total{result=~"amount_mismatch|conflict|sign_fail|not_found"}[5m])) > 3
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "支付回调异常"
+          description: "金额不符/签名失败/订单不存在/状态冲突在 5 分钟内出现 {{ $value }} 次，先停支付入口再查。"
+
+      - alert: LeomallOrderRejectRateHigh
+        expr: |
+          sum(rate(leomall_order_submit_total{result="reject"}[5m]))
+            / clamp_min(sum(rate(leomall_order_submit_total[5m])), 0.001) > 0.3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "下单被拒比例超过 30%"
+          description: "库存/价格校验大面积失败，检查库存同步与价格快照。"
+
+  - name: leomall-agent
+    rules:
+      - alert: LeomallAgentChatErrorRate
+        expr: |
+          sum(rate(leomall_agent_chat_total{result=~"agent_error|timeout"}[5m]))
+            / clamp_min(sum(rate(leomall_agent_chat_total[5m])), 0.001) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "导购聊天错误率超过 20%"
+          description: "Agent 5xx/超时占比 {{ $value | humanizePercentage }}，核对 Agent /health 与 BFF 超时阶梯。"
+
+      - alert: LeomallAgentCircuitOpen
+        expr: sum(increase(leomall_agent_circuit_open_total[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "导购熔断打开"
+          description: "熔断器在 5 分钟内打开 {{ $value }} 次，降级为本地推荐；排查 Agent 延迟与下游 LLM。"
+
+      - alert: LeomallAgentChatSlow
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(leomall_agent_chat_duration_seconds_bucket[10m]))) > 30
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "导购 P95 超过 30s"
+          description: "P95={{ $value }}s，接近 BFF 45s 读超时；先看 LLM 首 token 与工具调用轮数。"

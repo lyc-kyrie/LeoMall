@@ -110,18 +110,22 @@ cd ..\agent; uv sync --frozen; uv run pytest -q
   - 验收：一次 `/wx/agent/chat` 在 Jaeger/Tempo 中看到 `BFF → Agent` 两段 span，父子关系正确；采样 0 时无 span 上报。
   - **完成记录（2026-12-08）**：两个运行模块引入 bridge + OTLP exporter；`management.tracing.sampling.probability=${LEOMALL_TRACE_SAMPLING:0}`（默认关，生产按需 0.1），`management.otlp.tracing.endpoint=${OTEL_EXPORTER_OTLP_ENDPOINT:…/v1/traces}`。BFF 在请求线程取 traceId、显式传入 `AgentGateway`（异步线程的 MDC 会在调用前被框架清空，不能依赖），`openPost` 发出 `traceparent: 00-<traceId>-<随机 span>-01`。实测假 collector 收到 1373 字节 OTLP 请求、假 Agent 收到与响应头一致的 traceId。
 
-- [ ] **O5 compose 增加 observability profile（内网，不对外）**
+- [x] **O5 compose 增加 observability profile（内网，不对外）**
   - `deploy/cloud/docker-compose.yml` 增 `prometheus`、`grafana`（profile `observability`），挂 `deploy/cloud/observability/prometheus.yml` 与 `grafana/provisioning/`；端口只 `127.0.0.1` 或完全不映射。
   - 面板三块：JVM/HTTP（QPS、P95、5xx、连接池）、业务（下单成功率、券核销失败、支付回调失败、0 元单）、Agent（chat 各 result、耗时、熔断状态）。
   - 验收：`docker compose --profile observability up -d` 后 targets 全 UP；三块面板有真实数据；`docker compose config` 校验通过。
+  - **完成记录（2026-12-08）**：新增 `prometheus`（v2.55.1，抓 `backend:8081/actuator/prometheus`，保留 15 天）与 `grafana`（11.2.2，数据源/面板全 provisioning，匿名与注册关闭）；两者端口只绑 `127.0.0.1:9090/3000`，管理端点不映射、不对外。面板 `leomall-overview`（uid 同名）含总 QPS、5xx 占比、chat P95、熔断次数、下单 result、导购 result、安全信号（登录失败/支付异常/0 元单）。`docker compose --env-file <校验用> --profile observability config -q` 通过；实测 Prometheus `/-/ready`=200 且加载 9 条规则，Grafana `/api/search` 能查到 `LeoMall 总览`。注：本机直连 Docker Hub 超时，镜像经 `docker.m.daocloud.io` 镜像源拉取后本地打 tag 验证。
 
-- [ ] **O6 告警规则（先 webhook，后接 IM）**
+- [x] **O6 告警规则（先 webhook，后接 IM）**
   - `observability/prometheus/rules/leomall.yml`：5xx 比例 >5%/5m、登录失败 >20/5m、0 元单 >0、支付回调失败 >3/5m、Agent 熔断开、chat P95 >30s、备份失败。
   - 验收：`promtool check rules` + `promtool test rules` 通过；人为触发一次 0 元单/熔断，webhook 收到消息（可用本地 echo 服务）。
+  - **完成记录（2026-12-08）**：规则落在 `observability/rules/leomall-alerts.yml`（9 条：后端 down、5xx>5%、0 元单>0、登录失败 5m>30、支付回调异常 5m>3、下单拒绝率>30%、chat 错误率>20%、熔断打开、chat P95>30s；备份失败待备份任务产指标后补）。`promtool check rules` SUCCESS，`promtool test rules`（`leomall-alerts_test.yml`，0 元单与登录激增两组）SUCCESS。compose 未配 Alertmanager/webhook，告警目前只在 Prometheus `/alerts` 可见，接 IM 留待后续；0 元单指标已补 `leomall_order_zero_amount_total`（`WxOrderService` 在下单金额为 0 时计数）。
+  - 注意：`prometheus.yml` 用显式文件名而非 `rules/*.yml` 通配，避免把 `*_test.yml` 当规则加载导致 Prometheus 起不来。
 
-- [ ] **O7 入口观测与文档路径收敛**
+- [x] **O7 入口观测与文档路径收敛**
   - nginx：`/actuator`、`/v3/api-docs`、`/swagger-ui` 对外 404（即使 `SWAGGER_ENABLED` 误开）；access log 改 JSON（含 `$request_time`、`$upstream_response_time`、`$status`）。
   - 验收：外网 `curl -I /actuator/health` = 404；`/v3/api-docs/admin` = 404；access log 可被 jq 解析。
+  - **完成记录（2026-12-08）**：`nginx/leomall.conf` 增 `location ^~ /actuator`、`/v3/api-docs`、`/swagger-ui` 一律 404，并定义 `leomall_json` 日志格式（time/remote/method/uri/args/status/bytes/request_time/upstream_time/trace_id/referer/ua），`access_log` 指向该格式。`nginx -t` 通过（需 `--add-host backend:127.0.0.1`，否则仅因 upstream DNS 报错）；容器实测 `/actuator`、`/actuator/health`、`/v3/api-docs`、`/swagger-ui/index.html` 均 404，日志行是合法单行 JSON 且带 `trace_id` 字段（静态请求为空、经后端请求由 `X-Trace-Id` 回填）。
 
 ### 3.2 工作流 S：对象存储与图片链路
 
