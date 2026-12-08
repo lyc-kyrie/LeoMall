@@ -16,7 +16,9 @@
 ### IntelliJ IDEA ###
 /.idea/
 /private/
+# 本地对象存储落地目录（运行目录下的 storage/），不要误伤 java 包 com/leomall/core/storage/
 storage/
+!**/src/**/storage/
 /leomall.iml
 .checkstyle
 .idea
