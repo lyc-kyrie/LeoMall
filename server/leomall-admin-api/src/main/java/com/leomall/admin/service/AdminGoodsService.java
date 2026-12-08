@@ -42,6 +42,9 @@ public class AdminGoodsService {
     private LeomallCartService cartService;
     @Autowired
     private QCodeService qCodeService;
+    /** H2（G3）：改价/上下架属高资损敏感操作，创建/编辑/删除必须落审计表 */
+    @Autowired
+    private LogHelper logHelper;
 
     public Object list(Integer goodsId, String goodsSn, String name,
                        Integer page, Integer limit, String sort, String order) {
@@ -149,6 +152,8 @@ public class AdminGoodsService {
         }
 
         LeomallGoods goods = goodsAllinone.getGoods();
+        // H2：记录改价前快照（零售价），供审计对比新旧价格
+        LeomallGoods oldGoods = goodsService.findById(goods.getId());
         // P2-9：商品详情富文本入库前白名单消毒，防存储型 XSS
         goods.setDetail(RichTextUtil.clean(goods.getDetail()));
         LeomallGoodsAttribute[] attributes = goodsAllinone.getAttributes();
@@ -213,6 +218,11 @@ public class AdminGoodsService {
             cartService.updateProduct(product.getId(), goods.getGoodsSn(), goods.getName(), product.getPrice(), product.getUrl());
         }
 
+        // H2（G3）：商品编辑落审计，含改价前后零售价与上下架状态
+        logHelper.logOrderSucceed("商品编辑",
+                "商品 " + goods.getId() + " " + goods.getName()
+                        + " 零售价 " + (oldGoods != null ? oldGoods.getRetailPrice() : "?") + " -> " + retailPrice
+                        + " 上架=" + goods.getIsOnSale());
         return ResponseUtil.ok();
     }
 
@@ -228,6 +238,8 @@ public class AdminGoodsService {
         specificationService.deleteByGid(gid);
         attributeService.deleteByGid(gid);
         productService.deleteByGid(gid);
+        // H2（G3）：商品删除落审计
+        logHelper.logOrderSucceed("商品删除", "商品 " + gid);
         return ResponseUtil.ok();
     }
 
@@ -289,6 +301,9 @@ public class AdminGoodsService {
             product.setGoodsId(goods.getId());
             productService.add(product);
         }
+        // H2（G3）：商品创建落审计，含初始零售价
+        logHelper.logOrderSucceed("商品创建",
+                "商品 " + goods.getId() + " " + goods.getName() + " 零售价 " + retailPrice);
         return ResponseUtil.ok();
     }
 
