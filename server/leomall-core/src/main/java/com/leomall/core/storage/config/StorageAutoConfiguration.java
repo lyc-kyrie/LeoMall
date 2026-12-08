@@ -60,10 +60,10 @@ public class StorageAutoConfiguration {
         }
     }
 
-    /** S3：OSS 直传签名器；开关默认关，关闭时端点返回 501，前端回退旧上传。 */
+    /** S3：OSS 直传签名器；开关默认关，关闭时端点返回 505，前端回退旧上传。 */
     @Bean
-    public DirectUploadService directUploadService() {
-        return new DirectUploadService(this.properties);
+    public DirectUploadService directUploadService(AliyunStorage aliyunStorage) {
+        return new DirectUploadService(this.properties, aliyunStorage);
     }
 
     @Bean

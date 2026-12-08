@@ -12,6 +12,7 @@ import com.leomall.core.validator.Sort;
 import com.leomall.db.domain.LeomallStorage;
 import com.leomall.db.service.LeomallStorageService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.util.StringUtils;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
@@ -19,7 +20,6 @@ import org.springframework.web.multipart.MultipartFile;
 
 import jakarta.validation.constraints.NotNull;
 import java.io.IOException;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -40,20 +40,19 @@ public class AdminStorageController {
     @PreAuthorize("hasAuthority('admin:storage:create')")
     @RequiresPermissionsDesc(menu = {"系统管理", "对象存储"}, button = "直传签名")
     @PostMapping("/sts")
-    public Object sts(@RequestParam String filename,
-                      @RequestParam(required = false) String contentType) {
+    public Object sts(@RequestParam String filename) {
         if (!directUploadService.isEnabled()) {
             return ResponseUtil.fail(505, "直传未启用");
         }
         try {
             return ResponseUtil.ok(directUploadService.issue(
-                    directUploadService.prefixForAdmin(), filename, contentType));
+                    directUploadService.prefixForAdmin(), filename));
         } catch (IllegalArgumentException | IllegalStateException ex) {
             return ResponseUtil.fail(402, ex.getMessage());
         }
     }
 
-    /** S3：管理员直传登记。校验 admin/ 前缀、图片后缀、20MB 与 image/*。 */
+    /** S3：管理员直传登记。校验前缀、图片后缀、20MB 与 image/*，并以 bucket 实际元数据为准。 */
     @PreAuthorize("hasAuthority('admin:storage:create')")
     @RequiresPermissionsDesc(menu = {"系统管理", "对象存储"}, button = "登记直传")
     @PostMapping("/register")
@@ -61,30 +60,47 @@ public class AdminStorageController {
         if (!directUploadService.isEnabled()) {
             return ResponseUtil.fail(505, "直传未启用");
         }
-        String key = String.valueOf(body.getOrDefault("key", ""));
-        String name = String.valueOf(body.getOrDefault("name", ""));
-        String type = String.valueOf(body.getOrDefault("type", ""));
-        long size = body.get("size") instanceof Number ? ((Number) body.get("size")).longValue() : -1;
+        String key = textOf(body, "key");
+        String name = textOf(body, "name");
+        // 容忍上月前缀：UTC 月首签发、次月登记不应被判前缀不匹配
+        List<String> prefixes = List.of(directUploadService.prefixForAdmin(),
+                directUploadService.prefixForAdmin(1));
         try {
-            directUploadService.validate(key, directUploadService.prefixForAdmin(), size, type);
-        } catch (IllegalArgumentException ex) {
+            directUploadService.validateKey(key, prefixes);
+            DirectUploadService.ObjectStat stat = directUploadService.stat(key);
+            if (stat == null) {
+                return ResponseUtil.fail(402, "对象不存在，请先完成直传");
+            }
+            // 大小与类型一律以 bucket 实际元数据为准，不信任前端自报
+            directUploadService.validateMeta(stat.getSize(), stat.getContentType());
+            LeomallStorage existing = leomallStorageService.findByKey(key);
+            if (existing != null) {
+                return ResponseUtil.ok(existing);
+            }
+            LeomallStorage storage = new LeomallStorage();
+            storage.setKey(key);
+            storage.setName(name.length() > 100 ? name.substring(0, 100) : name);
+            storage.setType(stat.getContentType());
+            storage.setSize((int) stat.getSize());
+            storage.setUrl(directUploadService.urlFor(key));
+            storage.setDeleted(false);
+            try {
+                leomallStorageService.add(storage);
+            } catch (DuplicateKeyException ex) {
+                // 并发登记同一 key：由 key 唯一索引兜底，回查后幂等返回
+                LeomallStorage raced = leomallStorageService.findByKey(key);
+                return raced != null ? ResponseUtil.ok(raced) : ResponseUtil.fail(402, "该 key 已被登记");
+            }
+            return ResponseUtil.ok(storage);
+        } catch (IllegalArgumentException | IllegalStateException ex) {
             return ResponseUtil.fail(402, ex.getMessage());
         }
-        LeomallStorage existing = leomallStorageService.findByKey(key);
-        if (existing != null) {
-            return ResponseUtil.ok(existing);
-        }
-        LeomallStorage storage = new LeomallStorage();
-        storage.setKey(key);
-        storage.setName(name.length() > 100 ? name.substring(0, 100) : name);
-        storage.setType(type);
-        storage.setSize((int) size);
-        storage.setUrl(directUploadService.urlFor(key));
-        storage.setAddTime(LocalDateTime.now());
-        storage.setUpdateTime(LocalDateTime.now());
-        storage.setDeleted(false);
-        leomallStorageService.add(storage);
-        return ResponseUtil.ok(storage);
+    }
+
+    /** 请求体取值：显式传 null 时不要落成字符串 "null"。 */
+    private static String textOf(Map<String, Object> body, String field) {
+        Object value = body.get(field);
+        return value == null ? "" : String.valueOf(value);
     }
 
     @PreAuthorize("hasAuthority('admin:storage:list')")

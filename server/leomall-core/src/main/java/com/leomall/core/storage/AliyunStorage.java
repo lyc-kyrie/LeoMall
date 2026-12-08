@@ -2,6 +2,7 @@ package com.leomall.core.storage;
 
 import com.aliyun.oss.OSS;
 import com.aliyun.oss.OSSClientBuilder;
+import com.aliyun.oss.OSSException;
 import com.aliyun.oss.model.ObjectMetadata;
 import com.aliyun.oss.model.PutObjectRequest;
 import com.aliyun.oss.model.PutObjectResult;
@@ -133,5 +134,25 @@ public class AliyunStorage implements Storage {
     @Override
     public String generateUrl(String keyName) {
         return getBaseUrl() + keyName;
+    }
+
+    /**
+     * S3：直传登记前查对象真实元数据（HEAD）。
+     * 对象不存在返回 null；鉴权/网络异常抛 IllegalStateException，交由调用方判 5xx，不静默当作"不存在"。
+     */
+    public ObjectMetadata statObject(String keyName) {
+        OSS client = getOSSClient();
+        try {
+            return client.getObjectMetadata(bucketName, keyName);
+        } catch (OSSException ex) {
+            if ("NoSuchKey".equals(ex.getErrorCode())) {
+                return null;
+            }
+            throw new IllegalStateException("查询对象元数据失败：" + keyName + "（" + ex.getErrorCode() + "）", ex);
+        } catch (Exception ex) {
+            throw new IllegalStateException("查询对象元数据失败：" + keyName, ex);
+        } finally {
+            client.shutdown();
+        }
     }
 }
