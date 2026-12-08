@@ -12,6 +12,7 @@ import com.github.binarywang.wxpay.service.WxPayService;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import com.leomall.core.config.WxProperties;
 import com.leomall.core.express.ExpressService;
 import com.leomall.core.express.dao.ExpressInfo;
 import com.leomall.core.metrics.LeomallMetrics;
@@ -102,6 +103,9 @@ public class WxOrderService {
     private LeomallGoodsService goodsService;
     @Autowired
     private WxPayService wxPayService;
+    /** B1：演示支付开关（leomall.wx.pay-mock），true 时下单即支付成功 */
+    @Autowired
+    private WxProperties wxProperties;
     @Autowired
     private NotifyService notifyService;
     @Autowired
@@ -533,49 +537,16 @@ public class WxOrderService {
         // NOTE: 建议开发者从业务场景核实下面代码，防止用户利用业务BUG使订单跳过支付环节。
         // 如果订单实际支付费用是0，则直接跳过支付变成待发货状态
         // P0-2 配套：金额比较用 compareTo（equals 受 scale 影响，0 与 0.00 会判不等）
+        // B1：演示支付模式（leomall.wx.pay-mock=true）下任意金额下单即支付成功，
+        // 走与 0 元单相同的后置路径（团购/通知），payId 记 MOCK- 前缀便于对账区分。
         boolean payed = false;
         if (order.getActualPrice().compareTo(BigDecimal.ZERO) == 0) {
             payed = true;
-
-            LeomallOrder o = new LeomallOrder();
-            o.setId(orderId);
-            o.setOrderStatus(OrderUtil.STATUS_PAY);
-            orderService.updateSelective(o);
-
-            //  支付成功，有团购信息，更新团购信息
-            LeomallGroupon groupon = grouponService.queryByOrderId(order.getId());
-            if (groupon != null) {
-                grouponRules = grouponRulesService.findById(groupon.getRulesId());
-
-                //仅当发起者才创建分享图片
-                if (groupon.getGrouponId() == 0) {
-                    String url = qCodeService.createGrouponShareImage(grouponRules.getGoodsName(), grouponRules.getPicUrl(), groupon);
-                    groupon.setShareUrl(url);
-                }
-                groupon.setStatus(GrouponConstant.STATUS_ON);
-                if (grouponService.updateById(groupon) == 0) {
-                    throw new RuntimeException("更新数据已失效");
-                }
-
-
-                List<LeomallGroupon> grouponList = grouponService.queryJoinRecord(groupon.getGrouponId());
-                if (groupon.getGrouponId() != 0 && (grouponList.size() >= grouponRules.getDiscountMember() - 1)) {
-                    for (LeomallGroupon grouponActivity : grouponList) {
-                        grouponActivity.setStatus(GrouponConstant.STATUS_SUCCEED);
-                        grouponService.updateById(grouponActivity);
-                    }
-
-                    LeomallGroupon grouponSource = grouponService.queryById(groupon.getGrouponId());
-                    grouponSource.setStatus(GrouponConstant.STATUS_SUCCEED);
-                    grouponService.updateById(grouponSource);
-                }
-            }
-
-            //TODO 发送邮件和短信通知，这里采用异步发送
-            // 订单支付成功以后，会发送短信给用户，以及发送邮件给管理员
-            notifyService.notifyMail("新订单通知", order.toString());
-            // 这里微信的短信平台对参数长度有限制，所以将订单号只截取后6位
-            notifyService.notifySmsTemplateSync(order.getMobile(), NotifyType.PAY_SUCCEED, new String[]{order.getOrderSn().substring(8, 14)});
+            completePayment(order, false);
+        }
+        else if (wxProperties.isPayMock()) {
+            payed = true;
+            completePayment(order, true);
         }
         else {
             // 订单支付超期任务
@@ -592,6 +563,61 @@ public class WxOrderService {
             data.put("grouponLinkId", 0);
         }
         return ResponseUtil.ok(data);
+    }
+
+    /**
+     * B1：不经微信支付渠道、直接把订单置为已支付的共用后置路径。
+     * 两种调用场景：
+     * 1. 0 元单（券/积分抵满，mock=false）：保持历史行为，不写 payId/payTime；
+     * 2. 演示支付模式（mock=true）：payId 记 "MOCK-" 前缀 + payTime，便于与真实支付对账区分。
+     * 团购推进、邮件/短信通知与原 0 元单分支一致；短信改异步（H3），
+     * 订单号片段用 OrderUtil.snSuffix 防短单号越界。
+     */
+    private void completePayment(LeomallOrder order, boolean mock) {
+        LeomallOrder o = new LeomallOrder();
+        o.setId(order.getId());
+        o.setOrderStatus(OrderUtil.STATUS_PAY);
+        if (mock) {
+            o.setPayId("MOCK-" + order.getOrderSn());
+            o.setPayTime(LocalDateTime.now());
+        }
+        orderService.updateSelective(o);
+
+        //  支付成功，有团购信息，更新团购信息
+        LeomallGroupon groupon = grouponService.queryByOrderId(order.getId());
+        if (groupon != null) {
+            LeomallGrouponRules grouponRules = grouponRulesService.findById(groupon.getRulesId());
+
+            //仅当发起者才创建分享图片
+            if (groupon.getGrouponId() == 0) {
+                String url = qCodeService.createGrouponShareImage(grouponRules.getGoodsName(), grouponRules.getPicUrl(), groupon);
+                groupon.setShareUrl(url);
+            }
+            groupon.setStatus(GrouponConstant.STATUS_ON);
+            if (grouponService.updateById(groupon) == 0) {
+                throw new RuntimeException("更新数据已失效");
+            }
+
+            List<LeomallGroupon> grouponList = grouponService.queryJoinRecord(groupon.getGrouponId());
+            if (groupon.getGrouponId() != 0 && (grouponList.size() >= grouponRules.getDiscountMember() - 1)) {
+                for (LeomallGroupon grouponActivity : grouponList) {
+                    grouponActivity.setStatus(GrouponConstant.STATUS_SUCCEED);
+                    grouponService.updateById(grouponActivity);
+                }
+
+                LeomallGroupon grouponSource = grouponService.queryById(groupon.getGrouponId());
+                grouponSource.setStatus(GrouponConstant.STATUS_SUCCEED);
+                grouponService.updateById(grouponSource);
+            }
+        }
+
+        // 订单支付成功以后，异步发送短信给用户、邮件给管理员（H3：不在事务内同步发短信）
+        notifyService.notifyMail("新订单通知", order.toString());
+        notifyService.notifySmsTemplate(order.getMobile(), NotifyType.PAY_SUCCEED,
+                new String[]{OrderUtil.snSuffix(order.getOrderSn())});
+
+        // 兜底移除可能存在的超时未支付任务（prepay 路径进入时任务已挂上）
+        taskService.removeTask(new OrderUnpaidTask(order.getId()));
     }
 
     /**
@@ -690,6 +716,15 @@ public class WxOrderService {
             return ResponseUtil.fail(ORDER_INVALID_OPERATION, "订单不能支付");
         }
 
+        // B1：演示支付模式，prepay 即支付成功（覆盖开关开启前创建的未支付订单）
+        if (wxProperties.isPayMock()) {
+            completePayment(order, true);
+            Map<String, Object> data = new HashMap<>();
+            data.put("orderId", orderId);
+            data.put("payed", true);
+            return ResponseUtil.ok(data);
+        }
+
         LeomallUser user = userService.findById(userId);
         String openid = user.getWeixinOpenid();
         if (openid == null) {
@@ -750,6 +785,15 @@ public class WxOrderService {
         OrderHandleOption handleOption = OrderUtil.build(order);
         if (!handleOption.isPay()) {
             return ResponseUtil.fail(ORDER_INVALID_OPERATION, "订单不能支付");
+        }
+
+        // B1：演示支付模式，H5 支付同样直接标记已支付
+        if (wxProperties.isPayMock()) {
+            completePayment(order, true);
+            Map<String, Object> data = new HashMap<>();
+            data.put("orderId", orderId);
+            data.put("payed", true);
+            return ResponseUtil.ok(data);
         }
 
         WxPayMwebOrderResult result = null;
@@ -878,11 +922,12 @@ public class WxOrderService {
             }
         }
 
-        //TODO 发送邮件和短信通知，这里采用异步发送
-        // 订单支付成功以后，会发送短信给用户，以及发送邮件给管理员
+        // 订单支付成功以后，异步发送短信给用户、邮件给管理员。
+        // H3：原 notifySmsTemplateSync 在 @Transactional 内同步调用短信网关，
+        // 网关慢/异常会拖垮回调甚至回滚整笔支付事务；改 @Async 版本 + 单号片段防越界。
         notifyService.notifyMail("新订单通知", order.toString());
-        // 这里微信的短信平台对参数长度有限制，所以将订单号只截取后6位
-        notifyService.notifySmsTemplateSync(order.getMobile(), NotifyType.PAY_SUCCEED, new String[]{orderSn.substring(8, 14)});
+        notifyService.notifySmsTemplate(order.getMobile(), NotifyType.PAY_SUCCEED,
+                new String[]{OrderUtil.snSuffix(orderSn)});
 
         // 取消订单超时未支付任务
         taskService.removeTask(new OrderUnpaidTask(order.getId()));

@@ -10,6 +10,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import com.leomall.admin.annotation.RequiresPermissionsDesc;
 import com.leomall.admin.service.LogHelper;
 import com.leomall.admin.util.AdminResponseCode;
+import com.leomall.core.config.WxProperties;
 import com.leomall.core.notify.NotifyService;
 import com.leomall.core.notify.NotifyType;
 import com.leomall.core.util.JacksonUtil;
@@ -51,6 +52,9 @@ public class AdminAftersaleController {
     private LogHelper logHelper;
     @Autowired
     private WxPayService wxPayService;
+    /** B1：演示支付开关，true 时售后退款跳过微信接口 */
+    @Autowired
+    private WxProperties wxProperties;
     @Autowired
     private NotifyService notifyService;
 
@@ -177,29 +181,33 @@ public class AdminAftersaleController {
         Integer orderId = aftersaleOne.getOrderId();
         LeomallOrder order = orderService.findById(orderId);
 
-        // 微信退款
-        WxPayRefundRequest wxPayRefundRequest = new WxPayRefundRequest();
-        wxPayRefundRequest.setOutTradeNo(order.getOrderSn());
-        wxPayRefundRequest.setOutRefundNo("refund_" + order.getOrderSn());
-        // 元转成分
-        Integer totalFee = aftersaleOne.getAmount().multiply(new BigDecimal(100)).intValue();
-        wxPayRefundRequest.setTotalFee(order.getActualPrice().multiply(new BigDecimal(100)).intValue());
-        wxPayRefundRequest.setRefundFee(totalFee);
+        // 微信退款（B1：演示支付模式跳过微信接口，直接推进售后/订单状态）
+        if (wxProperties.isPayMock()) {
+            logger.info("演示支付模式：跳过微信退款接口，售后 " + aftersaleOne.getAftersaleSn());
+        } else {
+            WxPayRefundRequest wxPayRefundRequest = new WxPayRefundRequest();
+            wxPayRefundRequest.setOutTradeNo(order.getOrderSn());
+            wxPayRefundRequest.setOutRefundNo("refund_" + order.getOrderSn());
+            // 元转成分
+            Integer totalFee = aftersaleOne.getAmount().multiply(new BigDecimal(100)).intValue();
+            wxPayRefundRequest.setTotalFee(order.getActualPrice().multiply(new BigDecimal(100)).intValue());
+            wxPayRefundRequest.setRefundFee(totalFee);
 
-        WxPayRefundResult wxPayRefundResult;
-        try {
-            wxPayRefundResult = wxPayService.refund(wxPayRefundRequest);
-        } catch (WxPayException e) {
-            logger.error(e.getMessage(), e);
-            return ResponseUtil.fail(ORDER_REFUND_FAILED, "订单退款失败");
-        }
-        if (!wxPayRefundResult.getReturnCode().equals("SUCCESS")) {
-            logger.warn("refund fail: " + wxPayRefundResult.getReturnMsg());
-            return ResponseUtil.fail(ORDER_REFUND_FAILED, "订单退款失败");
-        }
-        if (!wxPayRefundResult.getResultCode().equals("SUCCESS")) {
-            logger.warn("refund fail: " + wxPayRefundResult.getReturnMsg());
-            return ResponseUtil.fail(ORDER_REFUND_FAILED, "订单退款失败");
+            WxPayRefundResult wxPayRefundResult;
+            try {
+                wxPayRefundResult = wxPayService.refund(wxPayRefundRequest);
+            } catch (WxPayException e) {
+                logger.error(e.getMessage(), e);
+                return ResponseUtil.fail(ORDER_REFUND_FAILED, "订单退款失败");
+            }
+            if (!wxPayRefundResult.getReturnCode().equals("SUCCESS")) {
+                logger.warn("refund fail: " + wxPayRefundResult.getReturnMsg());
+                return ResponseUtil.fail(ORDER_REFUND_FAILED, "订单退款失败");
+            }
+            if (!wxPayRefundResult.getResultCode().equals("SUCCESS")) {
+                logger.warn("refund fail: " + wxPayRefundResult.getReturnMsg());
+                return ResponseUtil.fail(ORDER_REFUND_FAILED, "订单退款失败");
+            }
         }
 
         aftersaleOne.setStatus(AftersaleConstant.STATUS_REFUND);
@@ -224,7 +232,7 @@ public class AdminAftersaleController {
         // 退款成功通知用户, 例如“您申请的订单退款 [ 单号:{1} ] 已成功，请耐心等待到账。”
         // TODO 注意订单号只发后6位
         notifyService.notifySmsTemplate(order.getMobile(), NotifyType.REFUND,
-                new String[]{order.getOrderSn().substring(8, 14)});
+                new String[]{OrderUtil.snSuffix(order.getOrderSn())});
 
         logHelper.logOrderSucceed("退款", "订单编号 " + order.getOrderSn() + " 售后编号 " + aftersale.getAftersaleSn());
         return ResponseUtil.ok();

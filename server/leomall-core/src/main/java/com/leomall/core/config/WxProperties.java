@@ -23,6 +23,20 @@ public class WxProperties {
 
     private String aesKey;
 
+    /**
+     * B1 演示支付模式：true 时下单即支付成功（不调微信统一下单/退款接口），
+     * payId 记 "MOCK-" 前缀便于对账区分。默认 false，仅演示/学习环境开启。
+     */
+    private boolean payMock = false;
+
+    public boolean isPayMock() {
+        return payMock;
+    }
+
+    public void setPayMock(boolean payMock) {
+        this.payMock = payMock;
+    }
+
     public String getToken() {
         return token;
     }

@@ -67,15 +67,19 @@ leomall:
 
   # 开发者应该设置成自己的wx相关信息
   # P1-7：app-secret 不再入库（git），通过环境变量注入
+  # B1（2026-12-08 评审）：商户号/密钥/回调/证书全部外置 env；
+  # pay-mock=true 为演示支付模式：下单即支付成功，不调微信接口（退款同样只做本地状态流转）。
+  # 接真实支付时设 LEOMALL_PAY_MOCK=false 并配齐 LEOMALL_WX_MCH_* 与 HTTPS 回调域名。
   wx:
-    app-id: wxa5b486c6b918ecfb
+    app-id: ${LEOMALL_WX_APP_ID:wxa5b486c6b918ecfb}
     app-secret: ${LEOMALL_WX_APP_SECRET:}
-    mch-id: 111111
-    mch-key: xxxxxx
-    notify-url: http://localhost:8080/leomall/wx/order/pay-notify
+    pay-mock: ${LEOMALL_PAY_MOCK:false}
+    mch-id: ${LEOMALL_WX_MCH_ID:111111}
+    mch-key: ${LEOMALL_WX_MCH_KEY:xxxxxx}
+    notify-url: ${LEOMALL_WX_PAY_NOTIFY_URL:http://localhost:8080/leomall/wx/order/pay-notify}
     # 商户证书文件路径
     # 请参考“商户证书”一节 https://pay.weixin.qq.com/wiki/doc/api/wxa/wxa_api.php?chapter=4_3
-    key-path: xxxxx
+    key-path: ${LEOMALL_WX_KEY_PATH:xxxxx}
     # 消息推送配置token
     token:
     # 消息推送配置AesKey

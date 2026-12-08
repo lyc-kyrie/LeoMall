@@ -155,6 +155,18 @@ public class OrderUtil {
                 && OrderUtil.STATUS_AUTO_CANCEL != order.getOrderStatus().shortValue();
     }
 
+    /**
+     * H3：短信模板参数用的订单号片段（第 9~14 位，共 6 位）。
+     * 原实现直接 substring(8, 14)，对长度不足 14 的订单号会抛
+     * StringIndexOutOfBoundsException；此处不足时退化为完整订单号。
+     */
+    public static String snSuffix(String orderSn) {
+        if (orderSn == null) {
+            return "";
+        }
+        return orderSn.length() >= 14 ? orderSn.substring(8, 14) : orderSn;
+    }
+
     public static boolean isPayStatus(LeomallOrder leomallOrder) {
         return OrderUtil.STATUS_PAY == leomallOrder.getOrderStatus().shortValue();
     }
