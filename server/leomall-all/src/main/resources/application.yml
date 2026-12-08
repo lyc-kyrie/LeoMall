@@ -25,3 +25,22 @@ springdoc:
     enabled: ${SWAGGER_ENABLED:true}
   swagger-ui:
     enabled: ${SWAGGER_ENABLED:true}
+
+# 阶段2E-O1：可观测性。管理端点走独立端口，只在内网给 Prometheus 抓取：
+# 生产 compose 不映射 8081，nginx 也不转发 /actuator（O7 再补显式 404 兜底）。
+# 不要把 management.server.port 设成 8080，否则会与业务端口合并、暴露面变大。
+management:
+  server:
+    port: ${LEOMALL_MANAGEMENT_PORT:8081}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  metrics:
+    tags:
+      application: leomall

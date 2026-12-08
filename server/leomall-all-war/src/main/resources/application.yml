@@ -10,3 +10,20 @@ spring:
 
 logging:
   config: classpath:logback-spring.xml
+
+# 阶段2E-O1：同 all 模块，WAR 部署也走独立管理端口，只在内网被抓取。
+management:
+  server:
+    port: ${LEOMALL_MANAGEMENT_PORT:8081}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  metrics:
+    tags:
+      application: leomall

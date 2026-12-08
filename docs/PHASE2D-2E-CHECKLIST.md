@@ -81,10 +81,11 @@ cd ..\agent; uv sync --frozen; uv run pytest -q
 
 ### 3.1 工作流 O：可观测性（先做，后续所有项都靠它量化）
 
-- [ ] **O1 接入 Actuator + Prometheus**
+- [x] **O1 接入 Actuator + Prometheus**
   - 依赖：`spring-boot-starter-actuator`、`micrometer-registry-prometheus`（Boot 3.4 BOM 管版本），加在两个可运行模块（`leomall-all`、`leomall-all-war`），不要加进父 POM 公共依赖。
   - 配置：`server/leomall-all/src/main/resources/application.yml`（war 同步）新增 `management.server.port=8081`、`management.endpoints.web.exposure.include=health,info,prometheus`、`management.endpoint.health.probes.enabled=true`；compose **不映射** 8081，仅容器内网；本机 dev 绑 `127.0.0.1`。
   - 验收：`curl http://127.0.0.1:8081/actuator/prometheus` 含 `jvm_memory_used_bytes`；`/leomall/actuator/**` 经 nginx 返回 404；8080 无 actuator 路径。
+  - **完成记录（2026-12-08）**：端口 `LEOMALL_MANAGEMENT_PORT`（默认 8081）；实测 8081 `/actuator/health`、`/actuator/info` 200，`/actuator/prometheus` 346 行且带 `application="leomall"`；8080 `/actuator/health` = 404、`/leomall/wx/home/index` = 200；`mvn verify` 7 模块 SUCCESS。
 
 - [ ] **O2 业务指标埋点（MeterRegistry 构造注入，禁止静态单例）**
   - 订单：`leomall_order_submit_total{result=ok|reject|error}`、`leomall_order_submit_seconds`（`WxOrderService.submit`）。
