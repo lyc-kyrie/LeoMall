@@ -188,11 +188,11 @@ cd ..\agent; uv sync --frozen; uv run pytest -q
   - 并发 20 领券（限领 1）→ 仅 1 成功；同 `userCouponId` 二次下单 → 拒绝；他人 `userCouponId` → 拒绝；他人 `cartId` submit → 拒绝；库存并发 → 不超卖；支付回调重复 → 幂等；`0` 与 `0.00` → 行为一致。
   - 验收：上述 7 条全部自动化，失败信息可定位到接口与断言。
 
-- [ ] **T5 Agent pytest 存量 15 失败修复并纳入 CI**
+- [x] **T5 Agent pytest 存量 15 失败修复并纳入 CI**
   - 失败根因：夹具引用演示目录 P1001/P1006，实际加载 leomall 快照（`test_retrieval` 8 / `test_tools_and_eventbus` 3 / `test_usecases` 4）。
   - 做法：夹具改为按快照真实 goods_id 取数，或显式注入演示目录；修好后 CI 加 `uv run pytest -q` 门禁。
   - 验收：本地 `pytest` 0 失败；CI agent job 跑 pytest 通过。
-  - **现状（2026-12-08）**：`uv run pytest -q` 复现 15 failed / 281 passed（47s）。`seed_products.py` 已明确废弃旧跨境目录、`build_seed_products()` 返回 leomall 快照（238 条、数字 goods_id、无 SKU），因此旧断言不只是换 ID：`hits` 的键已从 `product_id` 变为 `goods_id`，订单用例依赖的 `find_sku` 在新目录不存在。本轮尝试把三个测试文件的夹具改为 `build_seed_products()` 后仍是 15 失败，已回滚，未做半成品改动。修复需按快照语义重写断言，并把演示订单用例标为跨域遗留（或删除），留待专门一轮。
+  - **完成记录（2026-12-08）**：新增 `tests/catalog_fixtures.py` 构造 3 条稳定 leomall 商品（goods_id 1001~1003，覆盖露营灯/行李箱/毛巾），检索、工具、UseCase 三处夹具统一注入，不再依赖随机排序的 238 条快照或已删除的跨境目录。断言改为 leomall 语义：`hits[0].goods_id`、`filtered_out[*].goods_id`、`retail_price`、`currency=CNY`；`ship_to/landed_price` 类断言随契约移除，替换为 category_id / is_new 硬约束用例。演示订单闭环（`test_place_query_cancel_roundtrip`、`test_insufficient_stock_rolls_back`、`test_create_order_tool_and_error_path`）因 D3 下线且 Product 无 SKU，显式 `skip` 并注明原因。`uv run pytest -q` 实测 **288 passed, 2 skipped, 0 failed（14.2s）**。仓库暂无 CI 流水线文件，agent pytest 门禁待 CI 落地时接入。
 
 ### 3.4 工作流 D：Agent 数据面与快照一致性
 

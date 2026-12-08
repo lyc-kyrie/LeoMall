@@ -16,10 +16,12 @@ from app.infrastructure.persistence.in_memory_repositories import (
     InMemoryProductRepository,
 )
 
+from tests.catalog_fixtures import demo_products
+
 
 @pytest.fixture()
 def product_repo() -> InMemoryProductRepository:
-    return InMemoryProductRepository()
+    return InMemoryProductRepository(demo_products())
 
 
 @pytest.fixture()
@@ -40,17 +42,17 @@ def _address() -> Address:
 
 
 class TestCatalogSearch:
-    async def test_recall_travel_set(self, product_repo):
+    async def test_recall_camping_light(self, product_repo):
         usecase = CatalogSearchUseCase(product_repo)
-        result = await usecase.execute(ProductSearchSpec(normalized_query="旅行三件套 抗造 轻便 无塑料"))
-        assert result["hits"], "旅行三件套应能召回"
-        assert result["hits"][0]["product_id"] == "P1001", "语义最相关的 SPU 应排第一"
+        result = await usecase.execute(ProductSearchSpec(normalized_query="露营灯 抗造 轻便"))
+        assert result["hits"], "露营灯应能召回"
+        assert result["hits"][0]["goods_id"] == 1001, "语义最相关的商品应排第一"
 
-    async def test_ship_to_filter(self, product_repo):
+    async def test_category_filter(self, product_repo):
         usecase = CatalogSearchUseCase(product_repo)
-        result = await usecase.execute(ProductSearchSpec(normalized_query="旅行茶具", ship_to="US"))
-        # P1006 只发 CN/JP，指定 ship_to=US 后不应出现
-        assert all(hit["product_id"] != "P1006" for hit in result["hits"])
+        result = await usecase.execute(ProductSearchSpec(normalized_query="行李箱", category_id=1))
+        # 1002 只属于出行装备（category_id=2），指定户外照明后不应出现
+        assert all(hit["goods_id"] != 1002 for hit in result["hits"])
 
     async def test_top_k_limit(self, product_repo):
         usecase = CatalogSearchUseCase(product_repo)
@@ -64,6 +66,7 @@ class TestCatalogSearch:
 
 
 class TestOrderLifecycle:
+    @pytest.mark.skip(reason="演示交易域已下线（D3）；leomall Product 无 SKU，下单统一走商城原生流程")
     async def test_place_query_cancel_roundtrip(self, product_repo, order_repo):
         place = PlaceOrderUseCase(product_repo, order_repo)
         query = QueryOrderUseCase(order_repo)
@@ -90,6 +93,7 @@ class TestOrderLifecycle:
         # 取消回补库存
         assert product.find_sku("P1001-S1").stock == 50
 
+    @pytest.mark.skip(reason="演示交易域已下线（D3）；leomall Product 无 SKU，库存扣减逻辑不再适用")
     async def test_insufficient_stock_rolls_back(self, product_repo, order_repo):
         place = PlaceOrderUseCase(product_repo, order_repo)
         product = await product_repo.find_by_id("P1006")
