@@ -37,6 +37,13 @@
             <artifactId>druid-spring-boot-3-starter</artifactId>
         </dependency>
 
+        <!-- T1：容器化集成测试基类（仅 test 作用域） -->
+        <dependency>
+            <groupId>com.leomall</groupId>
+            <artifactId>leomall-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
     </dependencies>
 
 

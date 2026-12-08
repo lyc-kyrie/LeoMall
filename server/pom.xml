@@ -19,9 +19,11 @@
         <java.version>17</java.version>
         <!-- P3-2：移除全局 maven.test.skip，CI mvn verify 真正执行测试。
              环境依赖型遗留集成测试由 surefire excludes 显式排除（见 build）。 -->
+        <testcontainers.version>1.21.4</testcontainers.version>
     </properties>
 
     <modules>
+        <module>leomall-test</module>
         <module>leomall-core</module>
         <module>leomall-db</module>
         <module>leomall-wx-api</module>
@@ -32,6 +34,19 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- T1：容器化集成测试版本统一由 BOM 管理 -->
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-bom</artifactId>
+                <version>${testcontainers.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.leomall</groupId>
+                <artifactId>leomall-test</artifactId>
+                <version>${project.version}</version>
+            </dependency>
             <dependency>
                 <groupId>com.leomall</groupId>
                 <artifactId>leomall-core</artifactId>
@@ -201,6 +216,34 @@
                 </dependency>
             </dependencies>
         </profile>
+        <!-- T3：容器化集成测试单独成层，mvn -Pintegration verify 才跑 @Tag("integration")。
+             默认 mvn verify 由 surefire 的 excludedGroups 排除这些用例，保持快速全绿。 -->
+        <profile>
+            <id>integration</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-failsafe-plugin</artifactId>
+                        <configuration>
+                            <groups>integration</groups>
+                            <includes>
+                                <include>**/*Test.java</include>
+                            </includes>
+                            <failIfNoTests>false</failIfNoTests>
+                        </configuration>
+                        <executions>
+                            <execution>
+                                <goals>
+                                    <goal>integration-test</goal>
+                                    <goal>verify</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
     </profiles>
 
 
@@ -220,7 +263,6 @@
                         <exclude>**/AdminConfigTest.java</exclude>
                         <exclude>**/BcryptTest.java</exclude>
                         <exclude>**/CreateShareImageTest.java</exclude>
-                        <exclude>**/DbTest.java</exclude>
                         <exclude>**/PermissionTest.java</exclude>
                         <exclude>**/AllinoneConfigTest.java</exclude>
                         <exclude>**/AliyunStorageTest.java</exclude>
@@ -240,6 +282,8 @@
                         <exclude>**/StockTest.java</exclude>
                         <exclude>**/WxConfigTest.java</exclude>
                     </excludes>
+                    <!-- T3：默认 mvn test 只跑单元测试；@Tag("integration") 交给 -Pintegration 的 failsafe -->
+                    <excludedGroups>integration</excludedGroups>
                 </configuration>
             </plugin>
         </plugins>
