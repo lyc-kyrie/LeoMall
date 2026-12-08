@@ -152,19 +152,20 @@ leomall:
 
   # 对象存储配置
   storage:
-    # 当前工作的对象存储模式，分别是local、aliyun、tencent、qiniu
-    active: local
+    # 当前工作的对象存储模式，分别是local、aliyun、tencent、qiniu。
+    # 生产切云存储时用 LEOMALL_STORAGE_ACTIVE 指定；选中的 provider 缺凭据会启动失败（见 StorageAutoConfiguration）。
+    active: ${LEOMALL_STORAGE_ACTIVE:local}
     # 本地对象存储配置信息
     local:
       storagePath: storage
       # 这个地方应该是wx模块的WxStorageController的fetch方法对应的地址
       address: http://localhost:8080/leomall/wx/storage/fetch/
-    # 阿里云对象存储配置信息
+    # 阿里云对象存储配置信息（S1：凭据只走环境变量，不再保留占位常量）
     aliyun:
-      endpoint: oss-cn-shenzhen.aliyuncs.com
-      accessKeyId: 111111
-      accessKeySecret: xxxxxx
-      bucketName: leomall
+      endpoint: ${LEOMALL_OSS_ENDPOINT:oss-cn-shenzhen.aliyuncs.com}
+      accessKeyId: ${LEOMALL_OSS_ACCESS_KEY_ID:}
+      accessKeySecret: ${LEOMALL_OSS_ACCESS_KEY_SECRET:}
+      bucketName: ${LEOMALL_OSS_BUCKET:leomall}
     # 腾讯对象存储配置信息
     # 请参考 https://cloud.tencent.com/document/product/436/6249
     # P1-7：密钥不再入库（git），通过环境变量注入
@@ -173,9 +174,9 @@ leomall:
       secretKey: ${LEOMALL_COS_SECRET_KEY:}
       region: ap-shanghai
       bucketName: vytech-1300096589
-    # 七牛云对象存储配置信息
+    # 七牛云对象存储配置信息（S1：同样只走环境变量）
     qiniu:
-      endpoint: http://pd5cb6ulu.bkt.clouddn.com
-      accessKey: 111111
-      secretKey: xxxxxx
-      bucketName: leomall
+      endpoint: ${LEOMALL_QINIU_ENDPOINT:}
+      accessKey: ${LEOMALL_QINIU_ACCESS_KEY:}
+      secretKey: ${LEOMALL_QINIU_SECRET_KEY:}
+      bucketName: ${LEOMALL_QINIU_BUCKET:leomall}
