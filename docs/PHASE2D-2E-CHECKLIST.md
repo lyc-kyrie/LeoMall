@@ -98,15 +98,17 @@ cd ..\agent; uv sync --frozen; uv run pytest -q
   - 验收：`/actuator/prometheus` 能查到上述 family；跑一次下单/一次 chat 后计数 +1；标签基数 < 20。
   - **完成记录（2026-12-08）**：实测 `agent_chat{result=agent_error|unlogin}`、`order_submit{result=reject}`、`login_failure{result=wx}` 及对应 `_duration_seconds` 均出现；修复了首版 Counter/Timer 同名导致的 502（Micrometer `IllegalArgumentException`），修复后 chat 恢复 802 语义；`mvn verify` 7 模块通过。
 
-- [ ] **O3 结构化日志 + traceId**
+- [x] **O3 结构化日志 + traceId**
   - `logback-spring.xml` 当前 `debug="true"`、纯文本、root=ERROR → 改：dev profile 保留彩色 pattern，prod profile 用 `logstash-logback-encoder`（JSON）；root 提到 INFO，`com.leomall` prod 用 INFO；保留 `error.log`。
   - 每条日志带 `traceId`（由 O4 的 tracing 自动写入 MDC；无 tracing 时用 Filter 生成 UUID）。
   - 验收：prod profile 启动后日志为单行 JSON，含 `traceId/level/logger_name/message`；手机号、openId 脱敏检查通过（关键字扫描日志无明文手机号）。
+  - **完成记录（2026-12-08）**：`TraceIdFilter`（最外层，复用合法 `traceparent` 的 trace-id，否则生成 32 位 hex，响应头 `X-Trace-Id`）；dev pattern 形如 `15:10:05.903 [agent-chat-1] ERROR [4bf9…] c.leomall…`；prod 单行 JSON 含 `@timestamp/level/logger_name/thread_name/message/traceId/stack_trace`，并按 `LEOMALL_LOG_PATH` 滚动落盘（app/error，14/30 天）；`debug="true"` 与全包 DEBUG 已移除。`MdcThreadPoolExecutor` 在提交任务时复制 MDC，异步任务起始可带 traceId。
 
-- [ ] **O4 Java 侧链路追踪接入现有 collector**
+- [x] **O4 Java 侧链路追踪接入现有 collector**
   - 依赖：`micrometer-tracing-bridge-otel` + `opentelemetry-exporter-otlp`；`management.tracing.sampling.probability`（env，默认 0.1）。
   - 与 Agent 复用同一个 `OTEL_EXPORTER_OTLP_ENDPOINT`；BFF 调 Agent 时透传 `traceparent`（`AgentGateway` 加一个请求头），Agent 侧已有 OTel 中间件。
   - 验收：一次 `/wx/agent/chat` 在 Jaeger/Tempo 中看到 `BFF → Agent` 两段 span，父子关系正确；采样 0 时无 span 上报。
+  - **完成记录（2026-12-08）**：两个运行模块引入 bridge + OTLP exporter；`management.tracing.sampling.probability=${LEOMALL_TRACE_SAMPLING:0}`（默认关，生产按需 0.1），`management.otlp.tracing.endpoint=${OTEL_EXPORTER_OTLP_ENDPOINT:…/v1/traces}`。BFF 在请求线程取 traceId、显式传入 `AgentGateway`（异步线程的 MDC 会在调用前被框架清空，不能依赖），`openPost` 发出 `traceparent: 00-<traceId>-<随机 span>-01`。实测假 collector 收到 1373 字节 OTLP 请求、假 Agent 收到与响应头一致的 traceId。
 
 - [ ] **O5 compose 增加 observability profile（内网，不对外）**
   - `deploy/cloud/docker-compose.yml` 增 `prometheus`、`grafana`（profile `observability`），挂 `deploy/cloud/observability/prometheus.yml` 与 `grafana/provisioning/`；端口只 `127.0.0.1` 或完全不映射。

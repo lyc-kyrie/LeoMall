@@ -44,3 +44,11 @@ management:
   metrics:
     tags:
       application: leomall
+  # O4：链路追踪。采样默认 0（本地不产生 span、不联系 collector），
+  # 生产设 LEOMALL_TRACE_SAMPLING=0.1 即接入现有 OTLP collector（与 Agent 共用）。
+  tracing:
+    sampling:
+      probability: ${LEOMALL_TRACE_SAMPLING:0}
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://127.0.0.1:4318/v1/traces}

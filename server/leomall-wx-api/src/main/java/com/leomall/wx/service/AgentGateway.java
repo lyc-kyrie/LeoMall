@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
@@ -78,12 +79,12 @@ public class AgentGateway {
     private LeomallMetrics metrics;
 
     /** 返回已规范化的回复：sessionId / finalText / recommendations / model / degraded / recallStrategy。 */
-    public Map<String, Object> chat(String sessionId, Integer userId, String rawQuery) throws IOException {
+    public Map<String, Object> chat(String sessionId, Integer userId, String rawQuery, String traceId) throws IOException {
         // 1) 先检查熔断 + 抢在途名额（抢不到直接抛，不发请求）
         ensureAvailable();
         try {
             // 2) 同步 POST /commerce/intents，拿到完整 JSON
-            String response = postJson("/commerce/intents", buildBody(sessionId, userId, rawQuery));
+            String response = postJson("/commerce/intents", buildBody(sessionId, userId, rawQuery), traceId);
             // 3) snake_case → camelCase，并校验返回体形状
             Map<String, Object> result = normalizeReply(MAPPER.readTree(response), sessionId, response);
             // 4) 成功即清零失败计数（半开恢复：只要成功一次就认为服务已恢复）
@@ -108,12 +109,12 @@ public class AgentGateway {
      *   「空行」结束一帧；event: 记事件名；data: 累积负载（多行 data 直接拼接）。
      */
     public Map<String, Object> chatStream(String sessionId, Integer userId, String rawQuery,
-                                          Consumer<String> onDelta) throws IOException {
+                                          Consumer<String> onDelta, String traceId) throws IOException {
         ensureAvailable();
         HttpURLConnection conn = null;
         try {
             // Accept: text/event-stream —— Python 侧据此走流式分支
-            conn = openPost("/commerce/intents/stream", buildBody(sessionId, userId, rawQuery), "text/event-stream");
+            conn = openPost("/commerce/intents/stream", buildBody(sessionId, userId, rawQuery), "text/event-stream", traceId);
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
                 // 非 2xx（如内部 token 错 → 401）：把错误体一起抛出来，方便定位
@@ -280,10 +281,10 @@ public class AgentGateway {
     }
 
     /** 同步 POST：读完整响应体，非 2xx 抛 IOException（错误体一并带上，便于排查）。 */
-    private String postJson(String path, String json) throws IOException {
+    private String postJson(String path, String json, String traceId) throws IOException {
         HttpURLConnection conn = null;
         try {
-            conn = openPost(path, json, "application/json");
+            conn = openPost(path, json, "application/json", traceId);
             int code = conn.getResponseCode();
             // 2xx 读 inputStream，否则读 errorStream（HttpURLConnection 的固定用法）
             InputStream stream = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
@@ -300,7 +301,7 @@ public class AgentGateway {
     }
 
     /** 建立 POST 连接并写出请求体（不读响应）；流式路径需要保持连接逐行读 SSE。 */
-    private HttpURLConnection openPost(String path, String json, String accept) throws IOException {
+    private HttpURLConnection openPost(String path, String json, String accept, String traceId) throws IOException {
         // replaceAll("/+$","") 去掉 base-url 末尾多余斜杠，避免拼出 //commerce
         URL url = new URL(baseUrl.trim().replaceAll("/+$", "") + path);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
@@ -314,6 +315,14 @@ public class AgentGateway {
         if (internalToken != null && !internalToken.trim().isEmpty()) {
             // 服务间鉴权头；Python 侧 require_internal_token 会校验
             conn.setRequestProperty("X-Internal-Token", internalToken.trim());
+        }
+        // O4：把本次请求的 traceId 传给 Agent（W3C traceparent）。
+        // traceId 由控制器在自己的线程取好后显式传入——导购调用在异步线程执行，
+        // 不再依赖 MDC 的跨线程传播（实测该路径上 MDC 会在调用前被清掉）。
+        // Python 侧 OTel 若开了 W3C 传播，整条 BFF→Agent 链路就是同一个 trace。
+        if (traceId != null && !traceId.isEmpty()) {
+            String spanId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            conn.setRequestProperty("traceparent", "00-" + traceId + "-" + spanId + "-01");
         }
         // 写出请求体后不 close 连接，交给调用方继续读响应
         try (OutputStream out = conn.getOutputStream()) {

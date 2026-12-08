@@ -6,6 +6,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.leomall.core.web.MdcThreadPoolExecutor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -50,7 +51,7 @@ public class AgentAsyncConfig {
                 return t;
             }
         };
-        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+        ThreadPoolExecutor executor = new MdcThreadPoolExecutor(
                 threads, threads,               // 固定大小：核心=最大
                 60L, TimeUnit.SECONDS,          // 空闲回收时间（配合下面的 allowCoreThreadTimeOut）
                 new ArrayBlockingQueue<>(queueCapacity), // 有界队列，防无界堆积

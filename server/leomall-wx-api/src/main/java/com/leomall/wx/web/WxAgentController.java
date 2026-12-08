@@ -5,6 +5,8 @@ import org.apache.commons.logging.LogFactory;
 import com.leomall.core.metrics.LeomallMetrics;
 import com.leomall.core.util.JacksonUtil;
 import com.leomall.core.util.ResponseUtil;
+import com.leomall.core.web.TraceIdFilter;
+import org.slf4j.MDC;
 import com.leomall.db.domain.LeomallAgentMessage;
 import com.leomall.db.domain.LeomallAgentRecommendation;
 import com.leomall.db.domain.LeomallAgentSession;
@@ -105,6 +107,8 @@ public class WxAgentController {
     public DeferredResult<Object> chat(@LoginUser Integer userId, @RequestBody String body) {
         // 超时时间在建对象时就固定：到点没 setResult 会自动触发 onTimeout
         DeferredResult<Object> result = new DeferredResult<>(chatAsyncTimeoutMs);
+        // O4：traceId 必须在请求线程取好，显式带进异步任务（MDC 在异步线程会丢）
+        final String traceId = MDC.get(TraceIdFilter.MDC_KEY);
         // O2：一轮只记一次结果（超时与随后跑完的任务会竞争这个开关）
         AtomicBoolean settled = new AtomicBoolean(false);
         if (userId == null) {
@@ -147,7 +151,7 @@ public class WxAgentController {
             agentChatExecutor.execute(() -> {
                 try {
                     // 真正的重活：解析会话 → 调 Agent → 校验落库
-                    result.setResult(doChat(userId, requestedSessionId, trimmedQuery, settled));
+                    result.setResult(doChat(userId, requestedSessionId, trimmedQuery, settled, traceId));
                 } catch (Exception e) {
                     // 兜底异常：给前端一个 502 语义的失败，而不是让 DeferredResult 一直挂着
                     logger.error("导购聊天处理失败，userId=" + userId, e);
@@ -172,14 +176,15 @@ public class WxAgentController {
     }
 
     /** 聊天重活（在 agentChatExecutor 线程执行）：会话 → Agent → 校验落库 → 商品卡。 */
-    private Object doChat(Integer userId, String requestedSessionId, String query, AtomicBoolean settled) {
+    private Object doChat(Integer userId, String requestedSessionId, String query, AtomicBoolean settled,
+                          String traceId) {
         long metricStarted = System.currentTimeMillis();
         // 先拿会话（不存在/越权就新建），保证 Agent 侧有稳定的 shopping_session_id
         LeomallAgentSession session = resolveSession(userId, requestedSessionId, query);
         long started = System.currentTimeMillis();
         Map<String, Object> reply;
         try {
-            reply = agentGateway.chat(session.getSessionId(), userId, query);
+            reply = agentGateway.chat(session.getSessionId(), userId, query, traceId);
         } catch (Exception e) {
             // Agent 不可用（超时/断路器打开/内部 401）：统一 802，前端可读 errmsg
             logger.error("调用智能导购 Agent 失败", e);
@@ -214,6 +219,8 @@ public class WxAgentController {
         SseEmitter emitter = new SseEmitter(chatAsyncTimeoutMs);
         // O2：与同步版同一套结果标签，超时与迟到任务只记一次
         AtomicBoolean settled = new AtomicBoolean(false);
+        // O4：同同步版，请求线程取 traceId 传进异步任务与 Agent
+        final String traceId = MDC.get(TraceIdFilter.MDC_KEY);
         if (userId == null) {
             // 未登录：先发一个 error 事件再收尾，前端才能读到 501
             metrics.agentChat("unlogin", 0);
@@ -268,7 +275,7 @@ public class WxAgentController {
                                     // （抛自定义异常让 AgentGateway 停止读 socket，否则会白跑完整轮）
                                     throw new AgentGateway.ClientDisconnectedException(e);
                                 }
-                            });
+                            }, traceId);
                     int latencyMs = (int) (System.currentTimeMillis() - started);
                     // 流结束后才做「主库校验 + 落库 + 组装卡片」，保证 done 里的数据是最终版本
                     Map<String, Object> data = persistTurn(userId, session, trimmedQuery, reply, latencyMs);

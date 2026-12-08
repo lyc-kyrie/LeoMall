@@ -27,3 +27,9 @@ management:
   metrics:
     tags:
       application: leomall
+  tracing:
+    sampling:
+      probability: ${LEOMALL_TRACE_SAMPLING:0}
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://127.0.0.1:4318/v1/traces}

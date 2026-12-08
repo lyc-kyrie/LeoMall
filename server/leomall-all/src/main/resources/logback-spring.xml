@@ -1,58 +1,100 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<configuration debug="true">
+<configuration>
     <contextName>logback</contextName>
-    <property name="log.path" value="logs" />
+    <property name="log.path" value="${LEOMALL_LOG_PATH:-logs}"/>
 
-    <appender name="console" class="ch.qos.logback.core.ConsoleAppender">
-        <filter class="ch.qos.logback.classic.filter.ThresholdFilter">
-            <level>debug</level>
-        </filter>
-        <encoder>
-            <pattern>%d{HH:mm:ss.SSS} %contextName [%thread] %-5level %logger{36} - %msg%n
-            </pattern>
-        </encoder>
-    </appender>
+    <!-- ================= 开发/默认：人读，带 traceId ================= -->
+    <springProfile name="!prod">
+        <appender name="console" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder>
+                <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level [%X{traceId:-none}] %logger{36} - %msg%n</pattern>
+            </encoder>
+        </appender>
+        <root level="INFO">
+            <appender-ref ref="console"/>
+        </root>
+    </springProfile>
 
-    <appender name="file" class="ch.qos.logback.core.rolling.RollingFileAppender">
-        <file>${log.path}/log.log</file>
-        <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
-            <fileNamePattern>${log.path}/log-%d{yyyy-MM-dd}.log</fileNamePattern>
-        </rollingPolicy>
+    <!-- ================= 生产：单行 JSON，供采集器解析 ================= -->
+    <springProfile name="prod">
+        <appender name="jsonConsole" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder class="net.logstash.logback.encoder.LoggingEventCompositeJsonEncoder">
+                <providers>
+                    <timestamp>
+                        <timeZone>Asia/Shanghai</timeZone>
+                    </timestamp>
+                    <logLevel/>
+                    <loggerName/>
+                    <threadName/>
+                    <message/>
+                    <mdc/>
+                    <stackTrace/>
+                </providers>
+            </encoder>
+        </appender>
 
-        <encoder>
-            <pattern>%date %level [%thread] %logger{36} [%file : %line] %msg%n
-            </pattern>
-        </encoder>
-    </appender>
+        <appender name="jsonFile" class="ch.qos.logback.core.rolling.RollingFileAppender">
+            <file>${log.path}/app.json.log</file>
+            <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+                <fileNamePattern>${log.path}/app-%d{yyyy-MM-dd}.%i.json.log</fileNamePattern>
+                <maxFileSize>100MB</maxFileSize>
+                <maxHistory>14</maxHistory>
+                <totalSizeCap>2GB</totalSizeCap>
+            </rollingPolicy>
+            <encoder class="net.logstash.logback.encoder.LoggingEventCompositeJsonEncoder">
+                <providers>
+                    <timestamp>
+                        <timeZone>Asia/Shanghai</timeZone>
+                    </timestamp>
+                    <logLevel/>
+                    <loggerName/>
+                    <threadName/>
+                    <message/>
+                    <mdc/>
+                    <stackTrace/>
+                </providers>
+            </encoder>
+        </appender>
 
-    <appender name="error" class="ch.qos.logback.core.rolling.RollingFileAppender">
-        <file>${log.path}/error.log</file>
-        <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
-            <fileNamePattern>${log.path}/error-%d{yyyy-MM-dd}.log</fileNamePattern>
-        </rollingPolicy>
+        <appender name="errorFile" class="ch.qos.logback.core.rolling.RollingFileAppender">
+            <file>${log.path}/error.json.log</file>
+            <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+                <fileNamePattern>${log.path}/error-%d{yyyy-MM-dd}.%i.json.log</fileNamePattern>
+                <maxFileSize>50MB</maxFileSize>
+                <maxHistory>30</maxHistory>
+                <totalSizeCap>1GB</totalSizeCap>
+            </rollingPolicy>
+            <encoder class="net.logstash.logback.encoder.LoggingEventCompositeJsonEncoder">
+                <providers>
+                    <timestamp>
+                        <timeZone>Asia/Shanghai</timeZone>
+                    </timestamp>
+                    <logLevel/>
+                    <loggerName/>
+                    <threadName/>
+                    <message/>
+                    <mdc/>
+                    <stackTrace/>
+                </providers>
+            </encoder>
+            <!-- 这个文件只留 ERROR，便于告警/巡检直接扫 -->
+            <filter class="ch.qos.logback.classic.filter.LevelFilter">
+                <level>ERROR</level>
+                <onMatch>ACCEPT</onMatch>
+                <onMismatch>DENY</onMismatch>
+            </filter>
+        </appender>
 
-        <encoder>
-            <pattern>%date %level [%thread] %logger{36} [%file : %line] %msg%n
-            </pattern>
-        </encoder>
-        <!-- 此日志文件只记录ERROR级别的 -->
-        <filter class="ch.qos.logback.classic.filter.LevelFilter">
-            <level>ERROR</level>
-            <onMatch>ACCEPT</onMatch>
-            <onMismatch>DENY</onMismatch>
-        </filter>
-    </appender>
+        <root level="INFO">
+            <appender-ref ref="jsonConsole"/>
+            <appender-ref ref="jsonFile"/>
+            <appender-ref ref="errorFile"/>
+        </root>
+    </springProfile>
 
-    <root level="ERROR">
-        <appender-ref ref="console" />
-        <appender-ref ref="file" />
-        <appender-ref ref="error" />
-    </root>
-    <logger name="org.mybatis" level="ERROR" />
-    <logger name="org.springframework" level="ERROR" />
-    <logger name="com.leomall.core" level="ERROR" />
-    <logger name="com.leomall.db" level="ERROR" />
-    <logger name="com.leomall.admin" level="DEBUG" />
-    <logger name="com.leomall.wx" level="DEBUG" />
-    <logger name="com.leomall" level="DEBUG" />
+    <!-- 三方框架降到 WARN，业务包保持 INFO（原配置 debug=true + 全包 DEBUG 噪声过大） -->
+    <logger name="org.mybatis" level="WARN"/>
+    <logger name="org.springframework" level="WARN"/>
+    <logger name="org.apache" level="WARN"/>
+    <logger name="com.leomall" level="INFO"/>
 </configuration>
