@@ -3,7 +3,7 @@
 #   docker compose up -d --build
 # 阶段1（Redis 共享状态，多实例/削峰前置）：
 #   docker compose --profile cache up -d --build
-#   并在 .env 设 LEOMALL_REDIS_ENABLED=true、REDIS_URL=redis://redis:6379/0
+#   并在 .env 设 LEOMALL_REDIS_ENABLED=true、REDIS_URL=redis://:<口令>@redis:6379/0（H5：Redis 已强制 requirepass）
 # 队列削峰（Agent 意图入队 + worker 消费，需同时启用 cache）：
 #   docker compose --profile cache --profile queue up -d --build
 #   并在 .env 设 QUEUE_ENABLED=1
@@ -26,10 +26,14 @@ services:
       --default-authentication-plugin=mysql_native_password
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 .env 设置 MYSQL_ROOT_PASSWORD}
+      # B3：应用账号口令必填（无默认值）；zz-init-app-user.sh 在初始化 SQL 之后
+      # 用该值 ALTER USER，覆盖 leomall.sql 里的开发默认口令 123456
+      MYSQL_APP_PASSWORD: ${MYSQL_APP_PASSWORD:?请在 .env 设置 MYSQL_APP_PASSWORD（强口令，勿用 123456）}
       TZ: Asia/Shanghai
     volumes:
       - ./db/data:/var/lib/mysql
       - ./db/init-sql:/docker-entrypoint-initdb.d:ro
+      - ./db/init-app-user.sh:/docker-entrypoint-initdb.d/zz-init-app-user.sh:ro
       - ./db/conf.d:/etc/mysql/conf.d:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
@@ -48,13 +52,25 @@ services:
       JAVA_OPTS: ${JAVA_OPTS:--Xms512m -Xmx1g}
       # 环境变量优先级最高，直接覆盖 jar 内 application-db.yml 的 localhost 连接串
       SPRING_DATASOURCE_DRUID_URL: jdbc:mysql://mysql:3306/leomall?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&verifyServerCertificate=false&useSSL=false
-      SPRING_DATASOURCE_DRUID_PASSWORD: ${MYSQL_APP_PASSWORD:-123456}
+      SPRING_DATASOURCE_DRUID_PASSWORD: ${MYSQL_APP_PASSWORD:?请在 .env 设置 MYSQL_APP_PASSWORD（强口令，勿用 123456）}
+      # H1：springdoc 真实开关是 SWAGGER_ENABLED（application.yml），生产默认关闭；
+      # 旧参数 --swagger.production 已无代码消费，已移除
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-false}
       # P0-1：用户端 JWT 签名密钥，必填（>=32 字符强随机串），缺失则后端拒绝启动
       LEOMALL_JWT_SECRET: ${LEOMALL_JWT_SECRET:?请在 .env 设置 LEOMALL_JWT_SECRET}
       # 与 agent 的 INTERNAL_API_TOKEN 保持一致（application-wx.yml 已支持该环境变量）
       LEOMALL_AGENT_INTERNAL_TOKEN: ${INTERNAL_API_TOKEN:?请在 .env 设置 INTERNAL_API_TOKEN}
       # P1-7：第三方凭据经环境变量注入（不再写入 git 仓库）；不用对应功能可留空
       LEOMALL_WX_APP_SECRET: ${LEOMALL_WX_APP_SECRET:-}
+      # B1：演示支付模式，默认开启（下单即支付成功，退款不走微信接口）。
+      # 接真实支付：LEOMALL_PAY_MOCK=false + 配齐下面四项 + HTTPS 回调域名
+      LEOMALL_PAY_MOCK: ${LEOMALL_PAY_MOCK:-true}
+      # 注意：这里不能传空串（空串会覆盖 yml 默认值），演示默认与 application-core.yml 保持一致
+      LEOMALL_WX_APP_ID: ${LEOMALL_WX_APP_ID:-wxa5b486c6b918ecfb}
+      LEOMALL_WX_MCH_ID: ${LEOMALL_WX_MCH_ID:-111111}
+      LEOMALL_WX_MCH_KEY: ${LEOMALL_WX_MCH_KEY:-xxxxxx}
+      LEOMALL_WX_PAY_NOTIFY_URL: ${LEOMALL_WX_PAY_NOTIFY_URL:-http://localhost:8080/leomall/wx/order/pay-notify}
+      LEOMALL_WX_KEY_PATH: ${LEOMALL_WX_KEY_PATH:-xxxxx}
       LEOMALL_COS_SECRET_ID: ${LEOMALL_COS_SECRET_ID:-}
       LEOMALL_COS_SECRET_KEY: ${LEOMALL_COS_SECRET_KEY:-}
       # 阶段2E/S1-S3：对象存储。active 默认 local；切 aliyun 必须给全 OSS 凭据，否则启动失败。
@@ -81,7 +97,6 @@ services:
     command:
       - --leomall.agent.base-url=http://agent:8000
       - --leomall.storage.local.address=${PUBLIC_BASE_URL:?请在 .env 设置 PUBLIC_BASE_URL}/leomall/wx/storage/fetch/
-      - --swagger.production=true
     volumes:
       - ./leomall/storage:/app/storage
       - ./leomall/logs:/app/logs
@@ -188,11 +203,33 @@ services:
     mem_limit: 512m
     restart: unless-stopped
 
+  # B6：告警送达出口。9093 只绑宿主机回环：供 backup.sh 失败直推与 SSH 隧道查看。
+  # 上线前必须把 observability/alertmanager.yml 的 webhook url 换成真实接收端。
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: leomall-alertmanager
+    profiles: ["observability"]
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    mem_limit: 128m
+    restart: unless-stopped
+
   # 可选：docker compose --profile cache up -d --build
   redis:
     image: redis:7-alpine
     container_name: leomall-redis
     profiles: ["cache"]
+    # H5：requirepass 必填。同机任何容器/进程原本可无口令读写会话/验证码/幂等键
+    command: ["redis-server", "--requirepass", "${LEOMALL_REDIS_PASSWORD:?请在 .env 设置 LEOMALL_REDIS_PASSWORD（强口令）}"]
+    environment:
+      # healthcheck 的 redis-cli 自动读取 REDISCLI_AUTH 完成认证
+      REDISCLI_AUTH: ${LEOMALL_REDIS_PASSWORD:?请在 .env 设置 LEOMALL_REDIS_PASSWORD（强口令）}
     volumes:
       - redis-data:/data
     healthcheck:
@@ -250,7 +287,7 @@ services:
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-v4}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://:${LEOMALL_REDIS_PASSWORD}@redis:6379/0}
       QUEUE_ENABLED: "1"
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
     volumes:
@@ -265,3 +302,4 @@ volumes:
   kafka-data:
   prometheus-data:
   grafana-data:
+  alertmanager-data:

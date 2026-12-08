@@ -83,6 +83,15 @@ Copy-Item -LiteralPath (Join-Path $CloudDir '.env.example')     -Destination $Pk
 Copy-Item -LiteralPath (Join-Path $CloudDir 'nginx\leomall.conf') -Destination (Join-Path $Pkg 'nginx')
 Copy-Item -LiteralPath (Join-Path $CloudDir 'leomall\Dockerfile') -Destination (Join-Path $Pkg 'leomall')
 Copy-Item -LiteralPath (Join-Path $CloudDir 'db\conf.d\my.cnf')   -Destination (Join-Path $Pkg 'db\conf.d')
+# B3：应用账号口令覆盖脚本（强制 LF，Linux 容器内可执行）
+$initSh = [IO.File]::ReadAllText((Join-Path $CloudDir 'db\init-app-user.sh')) -replace "`r`n", "`n"
+[IO.File]::WriteAllText((Join-Path $Pkg 'db\init-app-user.sh'), $initSh, [Text.UTF8Encoding]::new($false))
+# B6：观测栈配置（Prometheus 规则/Grafana/Alertmanager）与定时备份脚本
+$obsDest = Join-Path $Pkg 'observability'
+if (Test-Path -LiteralPath $obsDest) { Remove-Item -LiteralPath $obsDest -Recurse -Force }
+Copy-Item -LiteralPath (Join-Path $CloudDir 'observability') -Destination $obsDest -Recurse
+$backupSh = [IO.File]::ReadAllText((Join-Path $CloudDir 'backup.sh')) -replace "`r`n", "`n"
+[IO.File]::WriteAllText((Join-Path $Pkg 'backup.sh'), $backupSh, [Text.UTF8Encoding]::new($false))
 
 # 后端 jar
 $Jar = Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'server\leomall-all\target') -Filter 'leomall-all-*-exec.jar' |

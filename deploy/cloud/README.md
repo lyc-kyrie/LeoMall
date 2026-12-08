@@ -245,7 +245,9 @@ H5 提问后，BFF 返回里应为 `degraded=false`、`model=<模型ID>`；若�
 | 更新后端 | 开发机 `package.ps1 -SkipFrontend`，覆盖 jar 后 `docker compose up -d --build backend` |
 | 更新前端 | `package.ps1 -SkipBackend`，覆盖 `www/` 后 `docker compose restart nginx` |
 | 看日志 | `docker compose logs -f backend agent nginx` |
-| 数据库备份 | `docker exec leomall-mysql sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" leomall' > backup_$(date +%F).sql` |
+| 数据库备份（B6：定时） | `chmod +x backup.sh` 后 crontab：`30 2 * * * /opt/leomall/backup.sh >> /opt/leomall/backups/backup.log 2>&1`；脚本含一致性导出/gzip 校验/保留期轮转/失败直推 Alertmanager；异地副本配 `BACKUP_REMOTE`（rclone） |
+| 数据库备份（手工应急） | `docker exec leomall-mysql sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction leomall' > backup_$(date +%F).sql` |
+| 告警送达（B6） | `--profile observability` 含 alertmanager（127.0.0.1:9093）；**上线前必须把 `observability/alertmanager.yml` 的 webhook url 换成真实接收端**，否则告警仍无人可见 |
 | 全停 | `docker compose down`（数据在 db/data、leomall/storage、agent-data 卷，不丢） |
 
 ## 7. 2C4G 降级项
@@ -257,8 +259,14 @@ H5 提问后，BFF 返回里应为 `degraded=false`、`model=<模型ID>`；若�
 
 ## 8. 已知边界
 
-- 微信支付/短信/物流为演示配置（`application-core.yml`），未接真实商户号前不要对外承诺支付能力；
-  接入时 `notify-url` 需改为公网 HTTPS 地址。
+- 支付（B1，2026-12-08）：默认 `LEOMALL_PAY_MOCK=true` 演示支付——下单即支付成功、
+  退款只做本地状态流转（payId/refundContent 带 MOCK- 前缀便于对账区分）。
+  **该模式没有真实资金流，不得对外承诺真实交易**；接真实支付改 `LEOMALL_PAY_MOCK=false`
+  并配齐 `LEOMALL_WX_MCH_ID/MCH_KEY/KEY_PATH`，`LEOMALL_WX_PAY_NOTIFY_URL` 需为公网 HTTPS 地址。
+- 短信/物流仍为演示配置（`application-core.yml`）。
+- 应用账号口令（B3）：`MYSQL_APP_PASSWORD` 必填强口令；首次初始化由 `db/init-app-user.sh`
+  自动覆盖 SQL 里的开发默认值；已初始化的库执行 `sql/migration/20261208_app_user_password.sql`。
+- Redis（H5）：强制 requirepass，`LEOMALL_REDIS_PASSWORD` 必填；`REDIS_URL` 须带口令。
 - HTTPS：有域名后建议在 Nginx 前加 certbot（443 + 证书），并把 `PUBLIC_BASE_URL` 改为 https。
 - Agent 队列削峰（worker 多进程）默认关闭，单机直跑足够；需要时参考 `agent/docker/docker-compose.yaml`。
 - compose 配置已通过本机 `docker compose config` 语法校验，打包脚本已通过 pwsh 语法解析；

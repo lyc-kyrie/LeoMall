@@ -11,6 +11,12 @@ rule_files:
   # Prometheus 不能把它当规则加载（没有 groups 会直接启动失败）。
   - /etc/prometheus/rules/leomall-alerts.yml
 
+# B6：告警送达出口（此前规则只在 /alerts 页面可见，无人值守等于没有告警）
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
 scrape_configs:
   - job_name: leomall-backend
     metrics_path: /actuator/prometheus
@@ -18,6 +24,13 @@ scrape_configs:
       - targets: ["backend:8081"]
         labels:
           app: leomall
+  # D4/M2：Agent 的 /metrics（无鉴权、只含聚合计数），补齐抓取缺口
+  - job_name: leomall-agent
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["agent:8000"]
+        labels:
+          app: leomall-agent
   - job_name: prometheus
     static_configs:
       - targets: ["localhost:9090"]
