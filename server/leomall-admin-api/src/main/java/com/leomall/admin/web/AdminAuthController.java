@@ -18,6 +18,7 @@ import com.leomall.admin.security.AdminLoginGuard;
 import com.leomall.admin.security.AdminPasswordPolicy;
 import com.leomall.admin.util.Permission;
 import com.leomall.admin.util.PermissionUtil;
+import com.leomall.core.metrics.LeomallMetrics;
 import com.leomall.core.util.IpUtil;
 import com.leomall.core.util.JacksonUtil;
 import com.leomall.core.util.ResponseUtil;
@@ -63,6 +64,10 @@ public class AdminAuthController {
     @Autowired
     private AdminLoginGuard loginGuard;
 
+    /** O2：管理端登录失败计数（失败原因不影响标签，统一 scope=admin） */
+    @Autowired
+    private LeomallMetrics metrics;
+
     @GetMapping("/kaptcha")
     public Object kaptcha(HttpServletRequest request) {
         String kaptcha = doKaptcha(request);
@@ -95,6 +100,7 @@ public class AdminAuthController {
 
         // P0-3：连续失败锁定（5 次失败锁 15 分钟），防在线爆破
         if (loginGuard.isLocked(username)) {
+            metrics.loginFailure("admin");
             return ResponseUtil.fail(ADMIN_INVALID_ACCOUNT, "失败次数过多，账号已临时锁定，请 15 分钟后重试");
         }
 
@@ -115,14 +121,17 @@ public class AdminAuthController {
                     new UsernamePasswordAuthenticationToken(username, password));
         } catch (AdminAccountException aae) {
             logHelper.logAuthFail("登录", "用户帐号不可用");
+            metrics.loginFailure("admin");
             return ResponseUtil.fail(ADMIN_INVALID_ACCOUNT, "用户帐号不可用");
         } catch (BadCredentialsException bce) {
             loginGuard.recordFailure(username);
             logHelper.logAuthFail("登录", "用户帐号或密码不正确");
+            metrics.loginFailure("admin");
             return ResponseUtil.fail(ADMIN_INVALID_ACCOUNT, "用户帐号或密码不正确", doKaptcha(request));
         } catch (AuthenticationException ae) {
             loginGuard.recordFailure(username);
             logHelper.logAuthFail("登录", "认证失败");
+            metrics.loginFailure("admin");
             return ResponseUtil.fail(ADMIN_INVALID_ACCOUNT, "认证失败", doKaptcha(request));
         }
         loginGuard.recordSuccess(username);

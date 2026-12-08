@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import com.leomall.core.metrics.LeomallMetrics;
 import com.leomall.core.util.JacksonUtil;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -71,6 +72,10 @@ public class AgentGateway {
 
     @org.springframework.beans.factory.annotation.Autowired
     private com.leomall.core.state.StateStore stateStore; // 无 Redis 时退化为进程内 Map
+
+    /** O2：熔断拒绝计数（只记「开路期间的快速失败」，不含真实调用失败） */
+    @org.springframework.beans.factory.annotation.Autowired
+    private LeomallMetrics metrics;
 
     /** 返回已规范化的回复：sessionId / finalText / recommendations / model / degraded / recallStrategy。 */
     public Map<String, Object> chat(String sessionId, Integer userId, String rawQuery) throws IOException {
@@ -183,6 +188,7 @@ public class AgentGateway {
      */
     private void ensureAvailable() throws IOException {
         if (stateStore.get(BREAKER_OPEN_KEY) != null) {
+            metrics.agentCircuitOpen();
             throw new IOException("Agent 服务熔断中，暂时不可用");
         }
         if (!inflight.tryAcquire()) {

@@ -2,6 +2,7 @@ package com.leomall.wx.web;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import com.leomall.core.metrics.LeomallMetrics;
 import com.leomall.core.validator.Order;
 import com.leomall.core.validator.Sort;
 import com.leomall.wx.annotation.LoginUser;
@@ -14,6 +15,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.constraints.NotNull;
 
+import java.util.Map;
+
 @RestController
 @RequestMapping("/leomall/wx/order")
 @Validated
@@ -22,6 +25,9 @@ public class WxOrderController {
 
     @Autowired
     private WxOrderService wxOrderService;
+
+    @Autowired
+    private LeomallMetrics metrics;
 
     /**
      * 订单列表
@@ -65,7 +71,28 @@ public class WxOrderController {
      */
     @PostMapping("submit")
     public Object submit(@LoginUser Integer userId, @RequestBody String body) {
-        return wxOrderService.submit(userId, body);
+        // O2：只在本层计时与归类，业务分支（库存/券/团购）不动，避免指标侵入事务逻辑
+        long started = System.currentTimeMillis();
+        Object result = wxOrderService.submit(userId, body);
+        String outcome = outcomeOf(result);
+        metrics.orderSubmit(outcome, System.currentTimeMillis() - started);
+        return result;
+    }
+
+    /**
+     * 把 ResponseUtil 的 errno 归成三类：0=ok；5xx=error（未登录/系统错）；
+     * 其余=reject（参数/业务拒绝）。指标只到这里，不改变任何返回。
+     */
+    private static String outcomeOf(Object result) {
+        if (!(result instanceof Map)) {
+            return "error";
+        }
+        Object errnoValue = ((Map<?, ?>) result).get("errno");
+        int errno = errnoValue instanceof Number ? ((Number) errnoValue).intValue() : -1;
+        if (errno == 0) {
+            return "ok";
+        }
+        return errno >= 500 && errno < 600 ? "error" : "reject";
     }
 
     /**

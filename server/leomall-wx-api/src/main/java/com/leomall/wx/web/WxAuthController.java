@@ -5,6 +5,7 @@ import cn.binarywang.wx.miniapp.bean.WxMaJscode2SessionResult;
 import cn.binarywang.wx.miniapp.bean.WxMaPhoneNumberInfo;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import com.leomall.core.metrics.LeomallMetrics;
 import com.leomall.core.notify.NotifyService;
 import com.leomall.core.notify.NotifyType;
 import com.leomall.core.util.CharUtil;
@@ -59,6 +60,10 @@ public class WxAuthController {
     @Autowired
     private CaptchaCodeManager captchaCodeManager;
 
+    /** O2：用户端登录失败计数（scope=wx，与短信验证码风控互补） */
+    @Autowired
+    private LeomallMetrics metrics;
+
     /**
      * 账号登录
      *
@@ -79,6 +84,7 @@ public class WxAuthController {
         if (userList.size() > 1) {
             return ResponseUtil.serious();
         } else if (userList.size() == 0) {
+            metrics.loginFailure("wx");
             return ResponseUtil.fail(AUTH_INVALID_ACCOUNT, "账号不存在");
         } else {
             user = userList.get(0);
@@ -86,6 +92,7 @@ public class WxAuthController {
 
         BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
         if (!encoder.matches(password, user.getPassword())) {
+            metrics.loginFailure("wx");
             return ResponseUtil.fail(AUTH_INVALID_ACCOUNT, "账号密码不对");
         }
 

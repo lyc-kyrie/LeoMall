@@ -2,6 +2,7 @@ package com.leomall.wx.web;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import com.leomall.core.metrics.LeomallMetrics;
 import com.leomall.core.util.JacksonUtil;
 import com.leomall.core.util.ResponseUtil;
 import com.leomall.db.domain.LeomallAgentMessage;
@@ -39,6 +40,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 智能导购（H5 用户端）接口。
@@ -84,6 +86,10 @@ public class WxAgentController {
     @Autowired
     private LeomallGoodsService goodsService;   // 主库商品表：商品卡「是否可展示」的最终裁决者
 
+    /** O2：导购结果指标；一轮只记一次（超时后跑完的任务不重复计 ok） */
+    @Autowired
+    private LeomallMetrics metrics;
+
     /**
      * 一轮对话（同步版）：提问 → 推荐 → 落库 → 返回商品卡。
      *
@@ -99,13 +105,17 @@ public class WxAgentController {
     public DeferredResult<Object> chat(@LoginUser Integer userId, @RequestBody String body) {
         // 超时时间在建对象时就固定：到点没 setResult 会自动触发 onTimeout
         DeferredResult<Object> result = new DeferredResult<>(chatAsyncTimeoutMs);
+        // O2：一轮只记一次结果（超时与随后跑完的任务会竞争这个开关）
+        AtomicBoolean settled = new AtomicBoolean(false);
         if (userId == null) {
             // 501：前端据此提示「重新登录」，而不是弹「服务故障」
+            metrics.agentChat("unlogin", 0);
             result.setResult(ResponseUtil.unlogin());
             return result;
         }
         String query = JacksonUtil.parseString(body, "query");
         if (StringUtils.isEmpty(query) || query.trim().isEmpty()) {
+            metrics.agentChat("bad_request", 0);
             result.setResult(ResponseUtil.badArgument());
             return result;
         }
@@ -117,6 +127,7 @@ public class WxAgentController {
         // 防 LLM 成本滥用。在请求线程完成，拒绝时不占用线程池。
         String reject = agentChatGuard.tryAcquire(userId);
         if (reject != null) {
+            metrics.agentChat("ratelimited", 0);
             result.setResult(ResponseUtil.fail(803, reject));
             return result;
         }
@@ -126,6 +137,9 @@ public class WxAgentController {
         // 这里只负责给客户端一个确定的失败响应；setResult 幂等，后到的任务结果被丢弃。
         result.onTimeout(() -> {
             logger.warn("导购聊天异步超时（" + chatAsyncTimeoutMs + "ms），userId=" + userId);
+            if (settled.compareAndSet(false, true)) {
+                metrics.agentChat("timeout", 0);
+            }
             result.setResult(ResponseUtil.fail(802, "智能助手响应超时，请稍后重试"));
         });
 
@@ -133,10 +147,13 @@ public class WxAgentController {
             agentChatExecutor.execute(() -> {
                 try {
                     // 真正的重活：解析会话 → 调 Agent → 校验落库
-                    result.setResult(doChat(userId, requestedSessionId, trimmedQuery));
+                    result.setResult(doChat(userId, requestedSessionId, trimmedQuery, settled));
                 } catch (Exception e) {
                     // 兜底异常：给前端一个 502 语义的失败，而不是让 DeferredResult 一直挂着
                     logger.error("导购聊天处理失败，userId=" + userId, e);
+                    if (settled.compareAndSet(false, true)) {
+                        metrics.agentChat("error", 0);
+                    }
                     result.setResult(ResponseUtil.serious());
                 } finally {
                     // 无论成功失败都必须释放守卫（并发计数 / inflight key）
@@ -146,13 +163,17 @@ public class WxAgentController {
         } catch (RejectedExecutionException rex) {
             // 池满且队列满（AbortPolicy 抛异常）：快速失败，不排队，并立刻归还守卫名额
             agentChatGuard.release(userId);
+            if (settled.compareAndSet(false, true)) {
+                metrics.agentChat("busy", 0);
+            }
             result.setResult(ResponseUtil.fail(802, "智能助手繁忙，请稍后重试"));
         }
         return result;
     }
 
     /** 聊天重活（在 agentChatExecutor 线程执行）：会话 → Agent → 校验落库 → 商品卡。 */
-    private Object doChat(Integer userId, String requestedSessionId, String query) {
+    private Object doChat(Integer userId, String requestedSessionId, String query, AtomicBoolean settled) {
+        long metricStarted = System.currentTimeMillis();
         // 先拿会话（不存在/越权就新建），保证 Agent 侧有稳定的 shopping_session_id
         LeomallAgentSession session = resolveSession(userId, requestedSessionId, query);
         long started = System.currentTimeMillis();
@@ -162,11 +183,18 @@ public class WxAgentController {
         } catch (Exception e) {
             // Agent 不可用（超时/断路器打开/内部 401）：统一 802，前端可读 errmsg
             logger.error("调用智能导购 Agent 失败", e);
+            if (settled.compareAndSet(false, true)) {
+                metrics.agentChat("agent_error", System.currentTimeMillis() - metricStarted);
+            }
             return ResponseUtil.fail(802, "智能助手暂时不可用，请稍后重试");
         }
         int latencyMs = (int) (System.currentTimeMillis() - started);
         // 落库 + 主库校验 + 组装商品卡，最后包成 ResponseUtil.ok(data)
-        return ResponseUtil.ok(persistTurn(userId, session, query, reply, latencyMs));
+        Object payload = ResponseUtil.ok(persistTurn(userId, session, query, reply, latencyMs));
+        if (settled.compareAndSet(false, true)) {
+            metrics.agentChat("ok", System.currentTimeMillis() - metricStarted);
+        }
+        return payload;
     }
 
     /**
@@ -184,14 +212,18 @@ public class WxAgentController {
     public SseEmitter chatStream(@LoginUser Integer userId, @RequestBody String body) {
         // SseEmitter 的超时也走同一个配置：到点自动 complete，客户端会收到流结束
         SseEmitter emitter = new SseEmitter(chatAsyncTimeoutMs);
+        // O2：与同步版同一套结果标签，超时与迟到任务只记一次
+        AtomicBoolean settled = new AtomicBoolean(false);
         if (userId == null) {
             // 未登录：先发一个 error 事件再收尾，前端才能读到 501
+            metrics.agentChat("unlogin", 0);
             sendEvent(emitter, "error", JacksonUtil.toJson(ResponseUtil.unlogin()));
             emitter.complete();
             return emitter;
         }
         String query = JacksonUtil.parseString(body, "query");
         if (StringUtils.isEmpty(query) || query.trim().isEmpty()) {
+            metrics.agentChat("bad_request", 0);
             sendEvent(emitter, "error", JacksonUtil.toJson(ResponseUtil.badArgument()));
             emitter.complete();
             return emitter;
@@ -202,6 +234,7 @@ public class WxAgentController {
         // 守卫同样在请求线程完成：被限流时连线程池都不进
         String reject = agentChatGuard.tryAcquire(userId);
         if (reject != null) {
+            metrics.agentChat("ratelimited", 0);
             sendEvent(emitter, "error", JacksonUtil.toJson(ResponseUtil.fail(803, reject)));
             emitter.complete();
             return emitter;
@@ -210,11 +243,15 @@ public class WxAgentController {
         emitter.onTimeout(() -> {
             // 超时只是关掉这条 SSE；线程池里的任务仍会跑完并落库（见 persistTurn）
             logger.warn("导购流式聊天超时（" + chatAsyncTimeoutMs + "ms），userId=" + userId);
+            if (settled.compareAndSet(false, true)) {
+                metrics.agentChat("timeout", 0);
+            }
             emitter.complete();
         });
 
         try {
             agentChatExecutor.execute(() -> {
+                long metricStarted = System.currentTimeMillis();
                 try {
                     LeomallAgentSession session = resolveSession(userId, requestedSessionId, trimmedQuery);
                     long started = System.currentTimeMillis();
@@ -236,14 +273,23 @@ public class WxAgentController {
                     // 流结束后才做「主库校验 + 落库 + 组装卡片」，保证 done 里的数据是最终版本
                     Map<String, Object> data = persistTurn(userId, session, trimmedQuery, reply, latencyMs);
                     sendEvent(emitter, "done", JacksonUtil.toJson(ResponseUtil.ok(data)));
+                    if (settled.compareAndSet(false, true)) {
+                        metrics.agentChat("ok", System.currentTimeMillis() - metricStarted);
+                    }
                     emitter.complete();
                 } catch (AgentGateway.ClientDisconnectedException cde) {
                     // 客户端主动断开：只 complete，不写 error，也不触发熔断计数
                     logger.info("导购流式聊天客户端断开，userId=" + userId);
+                    if (settled.compareAndSet(false, true)) {
+                        metrics.agentChat("client_disconnect", 0);
+                    }
                     emitter.complete();
                 } catch (Exception e) {
                     // 其它异常：发 error 事件后正常收尾，绝不让连接裸挂到超时
                     logger.error("导购流式聊天处理失败，userId=" + userId, e);
+                    if (settled.compareAndSet(false, true)) {
+                        metrics.agentChat("agent_error", System.currentTimeMillis() - metricStarted);
+                    }
                     sendEvent(emitter, "error",
                             JacksonUtil.toJson(ResponseUtil.fail(802, "智能助手暂时不可用，请稍后重试")));
                     emitter.complete();
@@ -254,6 +300,9 @@ public class WxAgentController {
         } catch (RejectedExecutionException rex) {
             // 池满：立即 802，与同步版语义一致
             agentChatGuard.release(userId);
+            if (settled.compareAndSet(false, true)) {
+                metrics.agentChat("busy", 0);
+            }
             sendEvent(emitter, "error", JacksonUtil.toJson(ResponseUtil.fail(802, "智能助手繁忙，请稍后重试")));
             emitter.complete();
         }

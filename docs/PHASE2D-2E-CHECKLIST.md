@@ -87,13 +87,16 @@ cd ..\agent; uv sync --frozen; uv run pytest -q
   - 验收：`curl http://127.0.0.1:8081/actuator/prometheus` 含 `jvm_memory_used_bytes`；`/leomall/actuator/**` 经 nginx 返回 404；8080 无 actuator 路径。
   - **完成记录（2026-12-08）**：端口 `LEOMALL_MANAGEMENT_PORT`（默认 8081）；实测 8081 `/actuator/health`、`/actuator/info` 200，`/actuator/prometheus` 346 行且带 `application="leomall"`；8080 `/actuator/health` = 404、`/leomall/wx/home/index` = 200；`mvn verify` 7 模块 SUCCESS。
 
-- [ ] **O2 业务指标埋点（MeterRegistry 构造注入，禁止静态单例）**
-  - 订单：`leomall_order_submit_total{result=ok|reject|error}`、`leomall_order_submit_seconds`（`WxOrderService.submit`）。
-  - 优惠券：`leomall_coupon_mark_used_total{result}`（`CouponVerifyService` / `markUsed`）。
-  - 支付：`leomall_pay_notify_total{result=ok|sign_fail|amount_mismatch}`（`WxOrderService` 回调）。
-  - 导购：`leomall_agent_chat_total{result=ok|timeout|busy|ratelimited|circuit_open}`、`leomall_agent_chat_seconds`（`WxAgentController`、`AgentGateway`、`AgentChatGuard`；同步与 stream 两个入口都记）。
-  - 认证：`leomall_login_failure_total{scope=admin|wx}`（`AdminLoginGuard`、`WxAuthController`）。
+- [x] **O2 业务指标埋点（MeterRegistry 构造注入，禁止静态单例）**
+  - 订单：`leomall_order_submit_total{result=ok|reject|error}`、`leomall_order_submit_duration_seconds`（`WxOrderController.submit` 计时并按 errno 归类，不动事务分支）。
+  - 优惠券：`leomall_coupon_mark_used_total{result=ok|conflict}`（`WxOrderService` 条件更新处）。
+  - 支付：`leomall_pay_notify_total{result=ok|duplicate|amount_mismatch|not_found|conflict|sign_fail|bad_request}`（`WxOrderService.payNotify` 六个出口）。
+  - 导购：`leomall_agent_chat_total{result=ok|timeout|busy|ratelimited|unlogin|bad_request|agent_error|error|client_disconnect}`、`leomall_agent_chat_duration_seconds`（同步/流式两个入口，`AtomicBoolean` 保证一轮只记一次）。
+  - 认证：`leomall_login_failure_total{result=admin|wx}`（`AdminAuthController` 锁定/账号不可用/密码错/认证异常；`WxAuthController` 账号不存在/密码错）。
+  - 熔断：`leomall_agent_circuit_open_total{result=open}`（`AgentGateway.ensureAvailable`）。
+  - 统一出口：`leomall-core` 的 `LeomallMetrics`（`ObjectProvider<MeterRegistry>`，无 registry 时自动降级空操作；Counter 与 Timer 必须错名，Timer 统一 `<name>_duration`）。
   - 验收：`/actuator/prometheus` 能查到上述 family；跑一次下单/一次 chat 后计数 +1；标签基数 < 20。
+  - **完成记录（2026-12-08）**：实测 `agent_chat{result=agent_error|unlogin}`、`order_submit{result=reject}`、`login_failure{result=wx}` 及对应 `_duration_seconds` 均出现；修复了首版 Counter/Timer 同名导致的 502（Micrometer `IllegalArgumentException`），修复后 chat 恢复 802 语义；`mvn verify` 7 模块通过。
 
 - [ ] **O3 结构化日志 + traceId**
   - `logback-spring.xml` 当前 `debug="true"`、纯文本、root=ERROR → 改：dev profile 保留彩色 pattern，prod profile 用 `logstash-logback-encoder`（JSON）；root 提到 INFO，`com.leomall` prod 用 INFO；保留 `error.log`。

@@ -14,6 +14,7 @@ import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import com.leomall.core.express.ExpressService;
 import com.leomall.core.express.dao.ExpressInfo;
+import com.leomall.core.metrics.LeomallMetrics;
 import com.leomall.core.notify.NotifyService;
 import com.leomall.core.notify.NotifyType;
 import com.leomall.core.qcode.QCodeService;
@@ -74,6 +75,10 @@ import static com.leomall.wx.util.WxResponseCode.*;
 @Service
 public class WxOrderService {
     private final Log logger = LogFactory.getLog(WxOrderService.class);
+
+    /** O2：券核销/支付回调指标；无 MeterRegistry 时由 LeomallMetrics 内部降级为空操作 */
+    @Autowired
+    private LeomallMetrics metrics;
 
     /** 阶段1：下单短窗口去重占位（StateStore；Redis 启用后跨实例幂等） */
     @Autowired
@@ -488,8 +493,11 @@ public class WxOrderService {
         // 杜绝同一张券并发/重复使用与他人券越权核销。
         if (couponId != 0 && couponId != -1) {
             if (couponUserService.markUsed(userId, userCouponId, orderId) == 0) {
+                // O2：条件更新失败=券被并发用掉/越权/已失效，单列计数方便对账与告警
+                metrics.couponMarkUsed("conflict");
                 throw new RuntimeException("优惠券不可用或已被使用");
             }
+            metrics.couponMarkUsed("ok");
         }
 
         //如果是团购项目，添加团购信息
@@ -779,6 +787,7 @@ public class WxOrderService {
             xmlResult = IOUtils.toString(request.getInputStream(), request.getCharacterEncoding());
         } catch (IOException e) {
             logger.error("读取微信支付回调报文失败", e);
+            metrics.payNotify("bad_request");
             return WxPayNotifyResponse.fail(e.getMessage());
         }
 
@@ -796,6 +805,7 @@ public class WxOrderService {
             }
         } catch (WxPayException e) {
             logger.error("解析微信支付回调失败", e);
+            metrics.payNotify("sign_fail");
             return WxPayNotifyResponse.fail(e.getMessage());
         }
 
@@ -809,16 +819,19 @@ public class WxOrderService {
         String totalFee = BaseWxPayResult.fenToYuan(result.getTotalFee());
         LeomallOrder order = orderService.findBySn(orderSn);
         if (order == null) {
+            metrics.payNotify("not_found");
             return WxPayNotifyResponse.fail("订单不存在 sn=" + orderSn);
         }
 
         // 检查这个订单是否已经处理过
         if (OrderUtil.hasPayed(order)) {
+            metrics.payNotify("duplicate");
             return WxPayNotifyResponse.success("订单已经处理成功!");
         }
 
         // 检查支付订单金额（P2-1：数值比较用 compareTo，避免 scale/格式差异误判）
         if (new BigDecimal(totalFee).compareTo(order.getActualPrice()) != 0) {
+            metrics.payNotify("amount_mismatch");
             return WxPayNotifyResponse.fail(order.getOrderSn() + " : 支付金额不符合 totalFee=" + totalFee);
         }
 
@@ -826,6 +839,7 @@ public class WxOrderService {
         order.setPayTime(LocalDateTime.now());
         order.setOrderStatus(OrderUtil.STATUS_PAY);
         if (orderService.updateWithOptimisticLocker(order) == 0) {
+            metrics.payNotify("conflict");
             return WxPayNotifyResponse.fail("更新数据已失效");
         }
 
@@ -841,6 +855,7 @@ public class WxOrderService {
             }
             groupon.setStatus(GrouponConstant.STATUS_ON);
             if (grouponService.updateById(groupon) == 0) {
+                metrics.payNotify("conflict");
                 return WxPayNotifyResponse.fail("更新数据已失效");
             }
 
@@ -867,6 +882,7 @@ public class WxOrderService {
         // 取消订单超时未支付任务
         taskService.removeTask(new OrderUnpaidTask(order.getId()));
 
+        metrics.payNotify("ok");
         return WxPayNotifyResponse.success("处理成功!");
     }
 
