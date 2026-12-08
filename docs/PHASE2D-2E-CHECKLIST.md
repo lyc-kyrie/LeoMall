@@ -129,10 +129,12 @@ cd ..\agent; uv sync --frozen; uv run pytest -q
 
 ### 3.2 工作流 S：对象存储与图片链路
 
-- [ ] **S1 存储选型与凭据收口**
+- [x] **S1 存储选型与凭据收口**
   - 现状：`application-core.yml` 中 `storage.active: local`；`aliyun.accessKeyId: 111111 / accessKeySecret: xxxxxx`、`qiniu` 同样是占位值（P1-7 只清了 COS）。先定生产 provider（OSS 或 COS），其余模式标“仅兼容保留”。
   - 做法：AK/SK 全改 env 占位（`LEOMALL_OSS_ACCESS_KEY_ID` 等），无值且 `active` 指向该 provider 时启动失败；删除占位常量。
   - 验收：`grep -rn "111111|xxxxxx" server/*/src/main/resources` = 0；缺 env 启动报错文案明确。
+  - **完成记录（2026-12-08）**：`storage.active=${LEOMALL_STORAGE_ACTIVE:local}`；aliyun 改 `LEOMALL_OSS_ENDPOINT/ACCESS_KEY_ID/ACCESS_KEY_SECRET/BUCKET`，qiniu 改 `LEOMALL_QINIU_ENDPOINT/ACCESS_KEY/SECRET_KEY/BUCKET`，COS 仍用已有 env。`StorageAutoConfiguration` 对选中的 provider 逐项 `require`，缺项抛 `IllegalStateException` 并指明 env key（如“缺少配置 LEOMALL_OSS_ACCESS_KEY_ID”）；新增 2 条单测覆盖“缺 AK 失败”与“local 零凭据启动”，`mvn -pl leomall-core -am test` 通过。storage 段已无 111111/xxxxxx 占位；全仓其余 `mch-id/mch-key/sms/express/mail` 仍是历史演示值（不属 storage，另案处理）。
+  - **未决**：生产 provider 需用户拍板（OSS / COS）。S2-S7 依赖真实 bucket 与凭据，本轮未做真实上传验收，仅完成代码侧可离线部分。
 
 - [ ] **S2 SDK 在 Java 17 + Boot 3.4 的运行时验证（AUDIT 残留 1）**
   - 用真实 bucket 跑 `store / loadAsResource / delete` 各一次（20MB 图 + 小图）；OSS 3.17.4、COS、qiniu 7.2.29 分别验证；失败则锁版本或换 SDK，并在 AUDIT 记录。
@@ -165,19 +167,22 @@ cd ..\agent; uv sync --frozen; uv run pytest -q
 
 ### 3.3 工作流 T：Testcontainers 测试体系
 
-- [ ] **T1 依赖与基类**
+- [x] **T1 依赖与基类**
   - `server/pom.xml` 加 `testcontainers-bom`（test scope）+ `mysql`、`redis`、`kafka` 模块；新增 `AbstractIntegrationTest`（`@SpringBootTest(webEnvironment = NONE)` + `@DynamicPropertySource` 注入容器地址），统一 `@Tag("integration")`。
+  - **完成记录（2026-12-08）**：父 POM 引入 `testcontainers-bom 1.21.4`（1.20.4 在本机 Docker Desktop 29.8 上无法识别引擎管道，升版后正常）；新增 `leomall-test` 模块提供 `AbstractIntegrationTest`：MySQL 8.0 容器、initdb 挂 `sql/leomall_table.sql`、动态注入 `spring.datasource(.druid).*`、统一 `@Tag("integration")`。`-Pintegration -pl leomall-db -am verify` 实测 2/2 通过（约 21s/11s），默认 `mvn verify` 用 `excludedGroups=integration` 跳过。redis/kafka 模块暂未引入，等有对应集成用例再加。
 
 - [ ] **T2 22 个被排除用例分类迁移**
+  - **本轮进展（2026-12-08）**：`DbTest`、`DbConfigTest` 已迁为容器用例；其余 20 个保留排除。分类结论：容器可跑但需补种子数据/服务→`StockTest`、`MapperReturnTest`、`StatMapperTest`、`DbUtilTest`、`AsyncTest`、`TaskTest`、`PermissionTest`；外部密钥→`SmsTest`、`MailTest`、`ExpressTest`、`AliyunStorageTest`、`TencentStorageTest`、`QiniuStorageTest`、`CreateShareImageTest`；配置冒烟→`AdminConfigTest`、`CoreConfigTest`、`WxConfigTest`、`AllinoneConfigTest`、`DbConfigTest`（已容器化）；纯逻辑误排除→`BcryptTest`、`LocalStorageTest`（可直接放回 unit）。
   - 容器可跑（优先）：`DbTest`、`StockTest`、`MapperReturnTest`、`StatMapperTest`、`DbUtilTest`、`AsyncTest`、`TaskTest`、`PermissionTest`。
   - 需外部密钥（保留排除或 Mock）：`SmsTest`、`MailTest`、`ExpressTest`、`AliyunStorageTest`、`TencentStorageTest`、`QiniuStorageTest`、`CreateShareImageTest`。
   - 配置冒烟（改 `ApplicationContextRunner` 或 NONE 模式 + 容器）：`*ConfigTest`（Admin/Core/Db/Wx/Allinone）。
   - 验收：迁移清单逐项标注“已容器化 / 保留排除 / 已改冒烟”，无遗漏。
 
-- [ ] **T3 构建分层：单测与集成测分离**
+- [x] **T3 构建分层：单测与集成测分离**
   - `mvn test` 只跑 unit（<60s）；`mvn -Pintegration verify` 跑 failsafe + 容器用例；`server/pom.xml` 的 22 条 `<exclude>` 逐步删除，最终仅保留外部密钥类。
   - CI 增加 `integration` job（可 nightly 或 PR 标签触发）。
   - 验收：`mvn -B -ntp verify` 仍快速全绿；`mvn -Pintegration verify` 全绿；CI 两 job 时长记录。
+  - **完成记录（2026-12-08）**：surefire 增 `excludedGroups=integration`，父 POM 新增 `integration` profile（failsafe，`groups=integration`、`**/*Test.java`、`failIfNoTests=false`）；`mvn -Pintegration -pl leomall-db -am verify` 2/2 通过。CI 尚未加 job（仓库无 CI 流水线文件），仅完成本地命令分层。
 
 - [ ] **T4 核心安全回归用例（对应 P0/P1 漏洞）**
   - 并发 20 领券（限领 1）→ 仅 1 成功；同 `userCouponId` 二次下单 → 拒绝；他人 `userCouponId` → 拒绝；他人 `cartId` submit → 拒绝；库存并发 → 不超卖；支付回调重复 → 幂等；`0` 与 `0.00` → 行为一致。
@@ -187,6 +192,7 @@ cd ..\agent; uv sync --frozen; uv run pytest -q
   - 失败根因：夹具引用演示目录 P1001/P1006，实际加载 leomall 快照（`test_retrieval` 8 / `test_tools_and_eventbus` 3 / `test_usecases` 4）。
   - 做法：夹具改为按快照真实 goods_id 取数，或显式注入演示目录；修好后 CI 加 `uv run pytest -q` 门禁。
   - 验收：本地 `pytest` 0 失败；CI agent job 跑 pytest 通过。
+  - **现状（2026-12-08）**：`uv run pytest -q` 复现 15 failed / 281 passed（47s）。`seed_products.py` 已明确废弃旧跨境目录、`build_seed_products()` 返回 leomall 快照（238 条、数字 goods_id、无 SKU），因此旧断言不只是换 ID：`hits` 的键已从 `product_id` 变为 `goods_id`，订单用例依赖的 `find_sku` 在新目录不存在。本轮尝试把三个测试文件的夹具改为 `build_seed_products()` 后仍是 15 失败，已回滚，未做半成品改动。修复需按快照语义重写断言，并把演示订单用例标为跨域遗留（或删除），留待专门一轮。
 
 ### 3.4 工作流 D：Agent 数据面与快照一致性
 
@@ -200,13 +206,15 @@ cd ..\agent; uv sync --frozen; uv run pytest -q
   - 做法：后端提供导出端点或定时任务写共享卷/对象存储；agent 定时拉取并比对 `version/ETag`，变更才热加载；Qdrant 按版本号做增量 upsert，worker 进程同样刷新。
   - 验收：后台改价后 ≤ 1 个周期召回更新；Qdrant payload 版本与快照一致；快照为空时保留旧目录（P2-11 行为不回退）。
 
-- [ ] **D3 演示交易域隔离/下线**
+- [x] **D3 演示交易域隔离/下线**
   - `ENABLE_TRADE_TOOLS` 默认 0；`/commerce/orders/**`（查询/取消）改为只读或直接 404；文档明确“演示域，非真实交易”。
   - 验收：demo 下单/取消端点返回 403/404；真实商城下单链路无变化。
+  - **完成记录（2026-12-08）**：`enable_trade_tools` 默认 False 已存在；查询/取消两个端点加 `require_trade_enabled` 依赖，开关为 0 时直接 404（`/commerce/orders/{id}` 与 `.../cancel`），无鉴权前置不受影响；真实下单仍走 wx BFF。
 
-- [ ] **D4 健康与指标补全**
+- [x] **D4 健康与指标补全**
   - `/health` 保持最小（P2-11 已完成）；`/health/detail` 增 DB/Qdrant/Redis 依赖状态；新增 `/metrics`（prometheus_client）或复用 OTel 导出，供 O5 抓取。
   - 验收：断 Redis/Qdrant 时 readiness 变红、liveness 仍绿；`/metrics` 可抓且含请求计数。
+  - **完成记录（2026-12-08）**：新增 `/ready`（DB `select 1`、Redis ping、Qdrant `collection_exists` 任一失败 → 503；`/health` 仍只报 liveness），`/metrics` 按 Prometheus 文本格式输出 `leomall_agent_http_requests_total{method,path,status}`（FastAPI 中间件按路由模板聚合，无额外依赖）；`QdrantProductIndex` 增 `ping()`。`/health/detail` 原有 model/catalog/queue 信息保留，未再加 Qdrant 版本字段。O5 的 Prometheus 目前只抓 backend，agent 抓取待补 job。
 
 ### 3.5 工作流 G：数据库治理与传输安全
 

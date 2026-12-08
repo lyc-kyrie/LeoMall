@@ -263,6 +263,9 @@
                         <exclude>**/AdminConfigTest.java</exclude>
                         <exclude>**/BcryptTest.java</exclude>
                         <exclude>**/CreateShareImageTest.java</exclude>
+                        <!-- admin 模块的 DbTest 仍依赖本机 MySQL；db 模块的 DbTest 已改为 @Tag(integration)，
+                             由 failsafe 单独执行，不受此处影响 -->
+                        <exclude>**/DbTest.java</exclude>
                         <exclude>**/PermissionTest.java</exclude>
                         <exclude>**/AllinoneConfigTest.java</exclude>
                         <exclude>**/AliyunStorageTest.java</exclude>
