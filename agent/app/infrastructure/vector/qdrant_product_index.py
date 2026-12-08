@@ -71,3 +71,11 @@ class QdrantProductIndex(ProductVectorIndex):
 
     async def close(self) -> None:
         await self._client.close()
+
+    async def ping(self) -> bool:
+        """D4：readiness 用的轻量探活（不建集合、不写数据）。"""
+        try:
+            await self._client.collection_exists(self._collection)
+            return True
+        except Exception:  # noqa: BLE001
+            return False

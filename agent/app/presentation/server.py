@@ -34,12 +34,13 @@ import logging
 import re
 import time
 import uuid
+from collections import Counter
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket
+from fastapi import Depends, FastAPI, Header, HTTPException, Response, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy import text
 
 from app.application.agents.orchestrator import SubmitIntentInput
@@ -366,6 +367,35 @@ def build_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # D4：进程内 HTTP 计数（Prometheus 文本格式直接暴露，不引入额外依赖）。
+    # path 用路由模板而不是原始 URL，避免 /commerce/orders/{id} 造成标签基数爆炸。
+    http_requests: Counter[tuple[str, str, int]] = Counter()
+
+    @api.middleware("http")
+    async def _count_requests(request, call_next):
+        try:
+            response = await call_next(request)
+        except Exception:
+            http_requests[(request.method, request.url.path, 500)] += 1
+            raise
+        route = request.scope.get("route")
+        label = getattr(route, "path", request.url.path)
+        http_requests[(request.method, label, response.status_code)] += 1
+        return response
+
+    @api.get("/metrics")
+    async def metrics() -> PlainTextResponse:
+        """D4：Prometheus 抓取入口（只暴露聚合计数，不含订单/用户数据）。"""
+        lines = [
+            "# HELP leomall_agent_http_requests_total Agent HTTP 请求数",
+            "# TYPE leomall_agent_http_requests_total counter",
+        ]
+        for (method, path, status), value in sorted(http_requests.items()):
+            lines.append(
+                f'leomall_agent_http_requests_total{{method="{method}",path="{path}",status="{status}"}} {value}'
+            )
+        return PlainTextResponse("\n".join(lines) + "\n")
+
     @api.get("/health")
     async def health() -> dict:
         """P2-11：公开健康检查只暴露存活与依赖状态；
@@ -386,6 +416,40 @@ def build_app() -> FastAPI:
         if c.cache.enabled:
             redis_state = "ok" if await c.cache.ping() else "error"
         return {"status": "ok", "database": database, "redis": redis_state}
+
+    @api.get("/ready")
+    async def ready(response: Response) -> dict:
+        """D4：readiness 探针。任一依赖不可用返回 503；liveness 仍看 /health。"""
+        c = container()
+        checks: dict[str, str] = {}
+        healthy = True
+        if c.db_engine is not None:
+            try:
+                async with c.db_engine.connect() as conn:
+                    await conn.execute(text("select 1"))
+                checks["database"] = c.db_engine.url.get_backend_name()
+            except Exception as err:  # noqa: BLE001
+                logger.warning("readiness database error: %s", err)
+                checks["database"] = "error"
+                healthy = False
+        else:
+            checks["database"] = "disabled"
+        if c.cache.enabled:
+            redis_ok = await c.cache.ping()
+            checks["redis"] = "ok" if redis_ok else "error"
+            healthy = healthy and redis_ok
+        else:
+            checks["redis"] = "disabled"
+        qdrant_ok = await c.vector_index.ping()
+        checks["qdrant"] = "ok" if qdrant_ok else "error"
+        healthy = healthy and qdrant_ok
+        response.status_code = 200 if healthy else 503
+        return {"status": "ok" if healthy else "degraded", **checks}
+
+    def require_trade_enabled() -> None:
+        """D3：演示交易域默认下线（ENABLE_TRADE_TOOLS=0），端点直接 404。"""
+        if not container().settings.enable_trade_tools:
+            raise HTTPException(status_code=404, detail="演示交易域已下线")
 
     @api.get("/health/detail", dependencies=[Depends(require_internal_token)])
     async def health_detail() -> dict:
@@ -628,7 +692,7 @@ def build_app() -> FastAPI:
         """WS 事件流：委托给 ConnectionManager（它负责 token 校验与 per-session 分发）。"""
         await state["connections"].serve(websocket)
 
-    @api.get("/commerce/orders/{order_id}", dependencies=[Depends(require_internal_token)])
+    @api.get("/commerce/orders/{order_id}", dependencies=[Depends(require_internal_token), Depends(require_trade_enabled)])
     async def get_order(order_id: str, buyer_id: str) -> dict:
         # P0-6：必须携带买家身份并校验归属，杜绝任意订单读取
         try:
@@ -636,7 +700,7 @@ def build_app() -> FastAPI:
         except ValueError as err:
             raise HTTPException(status_code=404, detail=str(err)) from err
 
-    @api.post("/commerce/orders/{order_id}/cancel", dependencies=[Depends(require_internal_token)])
+    @api.post("/commerce/orders/{order_id}/cancel", dependencies=[Depends(require_internal_token), Depends(require_trade_enabled)])
     async def cancel_order_endpoint(order_id: str, body: CancelOrderRequest, buyer_id: str) -> dict:
         # P0-6：必须携带买家身份并校验归属，杜绝任意订单取消
         try:
