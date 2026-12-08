@@ -6,7 +6,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 @Configuration
-@EnableConfigurationProperties(StorageProperties.class)
+    @EnableConfigurationProperties(StorageProperties.class)
 public class StorageAutoConfiguration {
 
     private final StorageProperties properties;
@@ -58,6 +58,12 @@ public class StorageAutoConfiguration {
             throw new IllegalStateException(
                     "对象存储模式 " + this.properties.getActive() + " 缺少配置 " + key + "，请通过环境变量注入");
         }
+    }
+
+    /** S3：OSS 直传签名器；开关默认关，关闭时端点返回 501，前端回退旧上传。 */
+    @Bean
+    public DirectUploadService directUploadService() {
+        return new DirectUploadService(this.properties);
     }
 
     @Bean

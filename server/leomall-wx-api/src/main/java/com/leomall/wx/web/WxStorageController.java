@@ -2,6 +2,7 @@ package com.leomall.wx.web;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import com.leomall.core.storage.DirectUploadService;
 import com.leomall.core.storage.StorageService;
 import com.leomall.core.util.CharUtil;
 import com.leomall.core.util.ResponseUtil;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -34,6 +36,68 @@ public class WxStorageController {
     private StorageService storageService;
     @Autowired
     private LeomallStorageService leomallStorageService;
+    @Autowired
+    private DirectUploadService directUploadService;
+
+    /**
+     * S3：签发 OSS PostObject 直传凭证。policy 锁定 key 前缀（u/{userId}/{yyyyMM}/）、
+     * 20MB 上限与 success_action_status=200，10 分钟有效。
+     */
+    @PostMapping("/sts")
+    public Object sts(@LoginUser Integer userId,
+                      @RequestParam String filename,
+                      @RequestParam(required = false) String contentType) {
+        if (userId == null) {
+            return ResponseUtil.unlogin();
+        }
+        if (!directUploadService.isEnabled()) {
+            return ResponseUtil.fail(505, "直传未启用");
+        }
+        try {
+            return ResponseUtil.ok(directUploadService.issue(
+                    directUploadService.prefixForUser(userId), filename, contentType));
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            return ResponseUtil.fail(402, ex.getMessage());
+        }
+    }
+
+    /**
+     * S3：直传完成后登记 leomall_storage。服务端只信任自己签发前缀，
+     * 伪造前缀/非图片/超 20MB 一律拒绝，避免把 bucket 变成任意文件托管。
+     */
+    @PostMapping("/register")
+    public Object register(@LoginUser Integer userId, @RequestBody Map<String, Object> body) {
+        if (userId == null) {
+            return ResponseUtil.unlogin();
+        }
+        if (!directUploadService.isEnabled()) {
+            return ResponseUtil.fail(505, "直传未启用");
+        }
+        String key = String.valueOf(body.getOrDefault("key", ""));
+        String name = String.valueOf(body.getOrDefault("name", ""));
+        String type = String.valueOf(body.getOrDefault("type", ""));
+        long size = body.get("size") instanceof Number ? ((Number) body.get("size")).longValue() : -1;
+        try {
+            directUploadService.validate(key, directUploadService.prefixForUser(userId), size, type);
+        } catch (IllegalArgumentException ex) {
+            return ResponseUtil.fail(402, ex.getMessage());
+        }
+        LeomallStorage existing = leomallStorageService.findByKey(key);
+        if (existing != null) {
+            return ResponseUtil.ok(existing);
+        }
+        LeomallStorage storage = new LeomallStorage();
+        storage.setKey(key);
+        storage.setName(name.length() > 100 ? name.substring(0, 100) : name);
+        storage.setType(type);
+        storage.setSize((int) size);
+        storage.setUrl(directUploadService.urlFor(key));
+        storage.setAddTime(LocalDateTime.now());
+        storage.setUpdateTime(LocalDateTime.now());
+        storage.setDeleted(false);
+        leomallStorageService.add(storage);
+        return ResponseUtil.ok(storage);
+    }
 
     private String generateKey(String originalFilename) {
         int index = originalFilename.lastIndexOf('.');

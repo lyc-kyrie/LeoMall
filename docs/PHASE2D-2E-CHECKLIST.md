@@ -140,15 +140,17 @@ cd ..\agent; uv sync --frozen; uv run pytest -q
   - 用真实 bucket 跑 `store / loadAsResource / delete` 各一次（20MB 图 + 小图）；OSS 3.17.4、COS、qiniu 7.2.29 分别验证；失败则锁版本或换 SDK，并在 AUDIT 记录。
   - 验收：三项操作返回成功；对象在控制台可见；删除后 404；日志无 SSL/TLS 告警。
 
-- [ ] **S3 直传凭证端点（后端）**
+- [x] **S3 直传凭证端点（后端，OSS）**
   - `POST /leomall/wx/storage/sts`（`@LoginUser` + 限流，参照 `AgentChatGuard` 的每用户配额）：返回 `{provider, region, bucket, endpoint, keyPrefix, expireAt, credentials}`；key 前缀固定 `u/{userId}/{yyyyMM}/`；有效期 10 分钟；最小权限（仅 PutObject 到该前缀）。
   - `POST /leomall/admin/storage/sts`（`@PreAuthorize('admin:storage:create')`）。
   - 验收：未登录 501；不同用户前缀不同；凭证过期后上传 403；跨前缀 PutObject 被拒。
+  - **完成记录（2026-12-08，代码侧）**：按已定 provider=OSS，实现 `DirectUploadService`：服务端用 bucket AK/SK 现签 **OSS PostObject** 临时策略（10 分钟，policy 锁 `starts-with $key` 前缀、`content-length-range 0..20MB`、`success_action_status=200`），前端无需 ali-oss SDK、也不接触长期密钥；未采用 STS AssumeRole（需要额外 RAM 角色与 STS SDK，当前无凭据无法验收）。新增 `POST /leomall/wx/storage/sts|register`（登录 + 前缀 `u/{userId}/{yyyyMM}/`）与 `POST /leomall/admin/storage/sts|register`（`admin:storage:create` + 前缀 `admin/{yyyyMM}/`）；登记校验前缀归属、图片后缀、≤20MB、`image/*`，并写 `leomall_storage`。开关 `LEOMALL_STORAGE_DIRECT_UPLOAD` 默认 false，关闭时端点返回 **505 直传未启用**，旧 multipart 完全不受影响。`DirectUploadServiceTest` 3 例覆盖开关、policy 条件/签名、伪造前缀/HTML/超 20MB 拒绝；`mvn -pl leomall-core -am test` 5/5 通过，wx/admin 编译通过。未登录返回 501 沿用现有 `ResponseUtil.unlogin()` 语义。
 
-- [ ] **S4 双端改直传 + 登记回调**
+- [ ] **S4 双端改直传 + 登记回调（待凭据）**
   - h5 `src/api/api.js`（`StorageUpload`）与 admin `src/api/storage.js`（`uploadPath`，`el-upload` 需改 `:http-request`）先取 STS → PUT 到对象存储 → 调 `POST /leomall/{wx|admin}/storage/register` 登记 `leomall_storage`（服务端校验 key 前缀、大小 ≤20MB、后缀白名单、Content-Type 探针）。
   - 开关 `leomall.storage.direct-upload`（默认 false 走旧 multipart）；登记失败必须删除已上传对象，避免孤儿。
   - 验收：20MB jpg 直传 + 登记成功；伪造前缀登记被拒；断网重试无孤儿对象（bucket 列表比对）；开关 false 时旧链路可用。
+  - **现状（2026-12-08）**：后端 `sts/register` 已就绪；admin 端 8 个页面仍用 `el-upload :action=uploadPath`（旧 multipart），改 `:http-request` 涉及 goods create/edit、brand、category、ad、topic、sys admin 等页面，且无 bucket 无法验收直传，故未改前端。h5 的 `StorageUpload` 常量当前无调用方。
 
 - [ ] **S5 读取 URL 与兼容期**
   - `generateUrl` 直出 CDN/自定义域名（公共读 bucket）；私有读时改签名 URL（15 分钟）；旧 `/fetch/{key}` 保留至少 12 个月做兼容（历史订单、旧前端缓存）。

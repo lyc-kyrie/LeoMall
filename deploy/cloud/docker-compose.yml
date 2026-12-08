@@ -57,6 +57,13 @@ services:
       LEOMALL_WX_APP_SECRET: ${LEOMALL_WX_APP_SECRET:-}
       LEOMALL_COS_SECRET_ID: ${LEOMALL_COS_SECRET_ID:-}
       LEOMALL_COS_SECRET_KEY: ${LEOMALL_COS_SECRET_KEY:-}
+      # 阶段2E/S1-S3：对象存储。active 默认 local；切 aliyun 必须给全 OSS 凭据，否则启动失败。
+      LEOMALL_STORAGE_ACTIVE: ${LEOMALL_STORAGE_ACTIVE:-local}
+      LEOMALL_STORAGE_DIRECT_UPLOAD: ${LEOMALL_STORAGE_DIRECT_UPLOAD:-false}
+      LEOMALL_OSS_ENDPOINT: ${LEOMALL_OSS_ENDPOINT:-}
+      LEOMALL_OSS_ACCESS_KEY_ID: ${LEOMALL_OSS_ACCESS_KEY_ID:-}
+      LEOMALL_OSS_ACCESS_KEY_SECRET: ${LEOMALL_OSS_ACCESS_KEY_SECRET:-}
+      LEOMALL_OSS_BUCKET: ${LEOMALL_OSS_BUCKET:-}
       # 阶段1：Redis 共享状态（验证码/锁定/去重/领券锁/聊天限流/管理端会话）。
       # 启用 --profile cache 时在 .env 设 LEOMALL_REDIS_ENABLED=true；
       # false（默认）= 单实例内存态，不连接 Redis。

@@ -5,6 +5,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "leomall.storage")
 public class StorageProperties {
     private String active;
+    private boolean directUpload;
     private Local local;
     private Aliyun aliyun;
     private Tencent tencent;
@@ -16,6 +17,14 @@ public class StorageProperties {
 
     public void setActive(String active) {
         this.active = active;
+    }
+
+    public boolean isDirectUpload() {
+        return directUpload;
+    }
+
+    public void setDirectUpload(boolean directUpload) {
+        this.directUpload = directUpload;
     }
 
     public Local getLocal() {
