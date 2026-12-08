@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 
 import static com.leomall.admin.util.AdminResponseCode.ADMIN_INVALID_ACCOUNT;
+import static com.leomall.admin.util.AdminResponseCode.ADMIN_INVALID_PASSWORD;
 
 @RestController
 @RequestMapping("/leomall/admin/profile")
@@ -58,13 +59,23 @@ public class AdminProfileController {
         if (StringUtils.isEmpty(newPassword)) {
             return ResponseUtil.badArgument();
         }
-
+        // 先验旧密码：凭据不对时不应该先返回策略结论——否则「旧密码输错 + 新密码太短」
+        // 会报「长度不足」，把用户引向错误的修复方向。
         Authentication currentUser = SecurityContextHolder.getContext().getAuthentication();
         LeomallAdmin admin = (LeomallAdmin) currentUser.getPrincipal();
 
         BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
         if (!encoder.matches(oldPassword, admin.getPassword())) {
             return ResponseUtil.fail(ADMIN_INVALID_ACCOUNT, "账号密码不对");
+        }
+
+        // 改密接口必须和建号接口、前端表单走同一套口径（空白/长度/初始口令），
+        // 否则可以改成一个登录端根本不接受的密码，把自己锁在门外。
+        // 也不允许把密码「改成」初始口令：本接口会返回成功并清掉会话标记，
+        // 但下次登录是按哈希重新判定的，立刻又变回初始口令，用户会认为修复失效。
+        String policyError = AdminPasswordPolicy.checkNewPassword(newPassword);
+        if (policyError != null) {
+            return ResponseUtil.fail(ADMIN_INVALID_PASSWORD, policyError);
         }
 
         String encodedNewPassword = encoder.encode(newPassword);
@@ -74,8 +85,9 @@ public class AdminProfileController {
 
         // P0-3：改密成功后同步解除会话标记，admin 之后可正常访问业务接口。
         // 同时把更新过密码哈希的 SecurityContext 显式写回会话：
-        // Redis 会话存的是序列化副本，只改内存里的 principal 不会持久化，
-        // 下一个请求反序列化回来的仍是旧哈希，会导致拦截器继续判定为初始密码。
+        // 认证态存放在 HttpSession（当前未启用 Spring Session），
+        // SecurityContextHolderFilter 每个请求都从会话恢复上下文，只改内存里的 principal
+        // 不会落回会话，下一个请求恢复出来的仍是旧哈希，拦截器会继续判定为初始密码。
         HttpSession session = request.getSession(false);
         if (session != null) {
             session.setAttribute(AdminPasswordPolicy.SESSION_KEY, Boolean.FALSE);

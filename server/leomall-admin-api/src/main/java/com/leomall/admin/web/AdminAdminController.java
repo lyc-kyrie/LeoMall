@@ -6,6 +6,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import com.leomall.admin.annotation.RequiresPermissionsDesc;
+import com.leomall.admin.security.AdminPasswordPolicy;
 import com.leomall.admin.service.LogHelper;
 import com.leomall.core.util.RegexUtil;
 import com.leomall.core.util.ResponseUtil;
@@ -70,7 +71,11 @@ public class AdminAdminController {
         return null;
     }
 
-    private Object validate(LeomallAdmin admin) {
+    /**
+     * @param checkPassword 是否校验密码。create 需要校验；update 不允许改密码（见下方 setPassword(null)），
+     *                      因此也不能要求请求里带密码，否则前端被一条「填了也被丢掉」的必填规则卡住。
+     */
+    private Object validate(LeomallAdmin admin, boolean checkPassword) {
         String name = admin.getUsername();
         if (StringUtils.isEmpty(name)) {
             return ResponseUtil.badArgument();
@@ -78,9 +83,13 @@ public class AdminAdminController {
         if (!RegexUtil.isUsername(name)) {
             return ResponseUtil.fail(ADMIN_INVALID_NAME, "管理员名称不符合规定");
         }
-        String password = admin.getPassword();
-        if (StringUtils.isEmpty(password) || password.length() < 6) {
-            return ResponseUtil.fail(ADMIN_INVALID_PASSWORD, "管理员密码长度不能小于6");
+        if (checkPassword) {
+            // 建号同样不允许用初始口令：否则新账号一登录就被判定为初始密码、强制改密，
+            // 与改密接口的拦截口径也保持一致。
+            String policyError = AdminPasswordPolicy.checkNewPassword(admin.getPassword());
+            if (policyError != null) {
+                return ResponseUtil.fail(ADMIN_INVALID_PASSWORD, policyError);
+            }
         }
         return null;
     }
@@ -89,7 +98,7 @@ public class AdminAdminController {
     @RequiresPermissionsDesc(menu = {"系统管理", "管理员管理"}, button = "添加")
     @PostMapping("/create")
     public Object create(@RequestBody LeomallAdmin admin) {
-        Object error = validate(admin);
+        Object error = validate(admin, true);
         if (error != null) {
             return error;
         }
@@ -129,7 +138,7 @@ public class AdminAdminController {
     @RequiresPermissionsDesc(menu = {"系统管理", "管理员管理"}, button = "编辑")
     @PostMapping("/update")
     public Object update(@RequestBody LeomallAdmin admin) {
-        Object error = validate(admin);
+        Object error = validate(admin, false);
         if (error != null) {
             return error;
         }

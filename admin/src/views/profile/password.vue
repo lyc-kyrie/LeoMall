@@ -29,6 +29,7 @@
 
 <script>
 import { changePassword } from '@/api/profile'
+import { checkNewPassword } from '@/utils/password-policy'
 
 export default {
   name: 'ChangePassword',
@@ -39,8 +40,10 @@ export default {
   },
   data() {
     var validatePass = (rule, value, callback) => {
-      if (value === '') {
-        callback(new Error('请输入密码'))
+      // 空值交给 required 规则（checkNewPassword 对空值返回 ''），避免两条规则给出互相矛盾的文案
+      const msg = checkNewPassword(value)
+      if (msg) {
+        callback(new Error(msg))
       } else {
         callback()
       }

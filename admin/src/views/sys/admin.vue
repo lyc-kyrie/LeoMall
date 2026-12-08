@@ -43,7 +43,7 @@
         <el-form-item :label="$t('sys_admin.form.username')" prop="username">
           <el-input v-model="dataForm.username" />
         </el-form-item>
-        <el-form-item :label="$t('sys_admin.form.password')" prop="password">
+        <el-form-item v-if="dialogStatus === 'create'" :label="$t('sys_admin.form.password')" prop="password">
           <el-input v-model="dataForm.password" type="password" autocomplete="off" />
         </el-form-item>
         <el-form-item :label="$t('sys_admin.form.avatar')" prop="avatar">
@@ -111,6 +111,7 @@ import { listAdmin, createAdmin, updateAdmin, deleteAdmin } from '@/api/admin'
 import { roleOptions } from '@/api/role'
 import { uploadPath } from '@/api/storage'
 import { getToken } from '@/utils/auth'
+import { checkNewPassword } from '@/utils/password-policy'
 import Pagination from '@/components/Pagination' // Secondary package based on el-pagination
 
 export default {
@@ -147,7 +148,20 @@ export default {
         username: [
           { required: true, message: '管理员名称不能为空', trigger: 'blur' }
         ],
-        password: [{ required: true, message: '密码不能为空', trigger: 'blur' }]
+        password: [
+          { required: true, message: '密码不能为空', trigger: 'blur' },
+          {
+            // 空值仍由上面的 required 负责（checkNewPassword 对空值返回 ''），
+            // 这里只判长度与空白，保证同一状态只有一条文案来源。
+            // 编辑态该字段被 v-if 卸载，Element Plus 只校验已挂载的字段，
+            // 因此「必填」不会误伤编辑；若将来改成 dialog 不销毁需同步调整。
+            validator: (rule, value, callback) => {
+              const msg = checkNewPassword(value)
+              msg ? callback(new Error(msg)) : callback()
+            },
+            trigger: 'blur'
+          }
+        ]
       },
       downloadLoading: false
     }

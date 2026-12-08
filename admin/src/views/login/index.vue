@@ -51,13 +51,8 @@ export default {
   name: 'Login',
   components: { LocaleChanger },
   data() {
-    const validatePassword = (rule, value, callback) => {
-      if (value.length < 6) {
-        callback(new Error('管理员密码长度应大于6'))
-      } else {
-        callback()
-      }
-    }
+    // 登录端只做认证、不做密码长度校验：长度是「写入密码」时的约束，
+    // 放在登录页会把历史短口令账号永久拦在外面（改都改不了）。
     return {
       loginForm: {
         username: '',
@@ -67,10 +62,7 @@ export default {
       codeImg: '',
       loginRules: {
         username: [{ required: true, message: '管理员账户不允许为空', trigger: 'blur' }],
-        password: [
-          { required: true, message: '管理员密码不允许为空', trigger: 'blur' },
-          { validator: validatePassword, trigger: 'blur' }
-        ],
+        password: [{ required: true, message: '管理员密码不允许为空', trigger: 'blur' }],
         code: [{ required: true, message: '验证码不允许为空', trigger: 'blur' }]
       },
       passwordType: 'password',
