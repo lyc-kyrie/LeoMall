@@ -42,6 +42,14 @@ class ProductVectorIndex(ABC):
     async def search(self, embedding: list[float], top_n: int) -> list[VectorHit]:
         ...
 
+    async def list_product_ids(self) -> list[str]:
+        """列出索引里当前所有商品 ID（用于目录热加载后清理消失商品）；实现可选。"""
+        return []
+
+    async def delete_products(self, product_ids: list[str]) -> None:
+        """删除指定商品向量点；实现可选。"""
+        return None
+
 
 class Reranker(ABC):
     @abstractmethod

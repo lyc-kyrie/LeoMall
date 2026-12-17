@@ -36,6 +36,7 @@ from agentscope.tool import ToolBase, ToolChunk, ToolMiddlewareBase
 
 from app.application.harness.assertions import SequencingTracker, check_schema
 from app.application.harness.loop_detector import LoopDetector
+from app.application.harness.tool_budget import normalize_call_key
 from app.infrastructure.context import ShoppingContext
 from app.infrastructure.eventbus import TradeEventBus
 from app.infrastructure.security.content_filter import sanitize_tool_output
@@ -95,8 +96,10 @@ class HarnessToolMiddleware(ToolMiddlewareBase):
         notices.extend(seq.warnings)  # 软提示：不阻断，附在结果里让模型自纠
 
         # ---- pre_tool_call：循环检测 ----
-        # 同一工具连续调用 3 次 → 返回一句「收敛提示」
-        converge_hint = self._loop_detector.check(session_id, tool_name)
+        # 参数级：同工具同参数（归一化后）连续调用达阈值 → 收敛提示；
+        # 同工具换参数属于正常探索，不提示。
+        call_key = normalize_call_key(tool_name, input_kwargs)
+        converge_hint = self._loop_detector.check(session_id, tool_name, key=call_key)
         if converge_hint:
             logger.info("Harness 循环收敛提示：%s", tool_name)
             self._publish(tool_name, {"harness": "loop_detected"})

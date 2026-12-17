@@ -30,9 +30,16 @@ from agentscope.message import Msg
 from agentscope.model import ChatResponse, OpenAIChatModel
 from agentscope.tool import ToolChoice
 
-from app.infrastructure.budget import current_tier, get_budget, minimal_mode_hint
+from app.infrastructure.budget import (
+    BudgetExhausted,
+    current_tier,
+    get_budget,
+    minimal_mode_hint,
+    resolve_model,
+)
 from app.infrastructure.context import ShoppingContext
 from app.infrastructure.eventbus import TradeEventBus
+from app.infrastructure.metrics import metrics
 from app.infrastructure.settings import Settings
 from app.infrastructure.throttle import GatewayThrottle
 from app.infrastructure.transient import is_transient_error
@@ -51,6 +58,7 @@ class ThrottledChatModel(OpenAIChatModel):
         *,
         throttle: GatewayThrottle,
         fallback: Optional[OpenAIChatModel] = None,
+        lite: Optional[OpenAIChatModel] = None,
         max_transient_retries: int = 2,
         retry_base_seconds: float = 6.0,
         bus: Optional[TradeEventBus] = None,
@@ -59,6 +67,7 @@ class ThrottledChatModel(OpenAIChatModel):
         super().__init__(**kwargs)
         self._throttle = throttle                  # 全局并发/最小间隔闸门
         self._fallback = fallback                  # 备用模型（配额紧张/重试耗尽时切换）
+        self._lite = lite                          # 预算 lite/minimal 档使用的轻量模型
         self._max_transient_retries = max_transient_retries
         self._retry_base_seconds = retry_base_seconds
         self._bus = bus                            # 用于发 model.fallback 事件
@@ -82,8 +91,10 @@ class ThrottledChatModel(OpenAIChatModel):
             result = await self._call_with_fallback(messages, tools, tool_choice, **kwargs)
         except BaseException:
             # 异常路径必须自己释放，否则名额永久泄漏
+            metrics.inc("leomall_agent_llm_requests_total", model=self.model, outcome="error")
             await slot.__aexit__(*sys.exc_info())
             raise
+        metrics.inc("leomall_agent_llm_requests_total", model=self.model, outcome="ok")
 
         if not hasattr(result, "__aiter__"):
             # 非流式（一次性 ChatResponse）：立即释放并记账
@@ -119,34 +130,39 @@ class ThrottledChatModel(OpenAIChatModel):
         """真正打上游的一跳。抽成方法便于替换与测试。
 
         同时是四档预算降级（16-4 章）的作用点：
-        预算充足（main）走主模型；剩余不足时切到更便宜的备用模型，
-        并发 model.fallback 事件如实告知——**降级不静默**。
-        minimal 档额外注入简洁模式提示，压住 Think 长度。
+          - fallback 档：预算已耗尽，抛 BudgetExhausted，由编排层用已收集信息做确定性收尾；
+          - lite / minimal 档：切轻量模型（LLM_LITE_MODEL），minimal 额外注入简洁模式提示；
+          - main 档：走主模型。
+        降级并发 model.fallback 事件如实告知——**降级不静默**。
         """
-        tier = current_tier()  # 由 budget 模块按剩余 token 计算档位
-        if tier != "main":
+        budget = get_budget()
+        if budget is not None and budget.exhausted:
+            raise BudgetExhausted("Token 预算已耗尽")
+        tier = current_tier()
+        if tier in ("lite", "minimal"):
             hint = minimal_mode_hint()
             if hint:
                 # 在消息列表末尾追加一条 system 提示（不改 system_prompt，避免污染人设）
                 messages = [*messages, Msg(name="system", content=hint, role="system")]
-            if self._fallback is not None:
-                logger.info("Token 预算档位 %s，切用备用模型 %s", tier, self._fallback.model)
-                self._publish_budget_tier(tier)
-                # 注意：这里直接调 fallback 模型，不走 ThrottledChatModel 的重试包装
-                return await self._fallback(messages, tools, tool_choice, **kwargs)
+            lite_model = self._lite.model if self._lite is not None else ""
+            target_model = resolve_model(self.model, lite_model)
+            if self._lite is not None and target_model != self.model:
+                logger.info("Token 预算档位 %s，切用轻量模型 %s", tier, target_model)
+                self._publish_budget_tier(tier, target_model)
+                return await self._lite(messages, tools, tool_choice, **kwargs)
         # 默认路径：交给父类 OpenAIChatModel 真正发请求
         return await super().__call__(messages, tools, tool_choice, **kwargs)
 
-    def _publish_budget_tier(self, tier: str) -> None:
+    def _publish_budget_tier(self, tier: str, target_model: str) -> None:
         """预算降级事件：告诉前端「为什么换模型了」。"""
-        if self._bus is None or self._fallback is None:
+        if self._bus is None:
             return
         self._bus.publish(
             ShoppingContext.current_session_id(),
             "model.fallback",
             {
                 "from": self.model,
-                "to": self._fallback.model,
+                "to": target_model,
                 "reason": f"Token 预算档位 {tier}",
                 "budget_tier": tier,
             },
@@ -164,8 +180,10 @@ class ThrottledChatModel(OpenAIChatModel):
         for attempt in range(self._max_transient_retries + 1):
             try:
                 return await self._invoke_upstream(messages, tools, tool_choice, **kwargs)
+            except BudgetExhausted:
+                raise
             except BaseException as err:
-                # 非瞬时错误（鉴权错/参数错）不重试，直接抛给上层
+                # 非瞬时错误（鉴权错/参数错/预算耗尽）不重试，直接抛给上层
                 if not is_transient_error(err):
                     raise
                 last_error = err
@@ -181,10 +199,29 @@ class ThrottledChatModel(OpenAIChatModel):
         if self._fallback is None:
             raise last_error  # type: ignore[misc]
 
-        # 主模型彻底不可用：换备用模型再打一次（这次不再重试）
+        # 主模型彻底不可用：换备用模型（带一层轻量重试）
         logger.warning("模型 %s 重试用尽，回退到 %s：%s", self.model, self._fallback.model, last_error)
         self._publish_fallback(str(last_error))
-        return await self._fallback(messages, tools, tool_choice, **kwargs)
+        return await self._call_fallback_with_retry(messages, tools, tool_choice, **kwargs)
+
+    async def _call_fallback_with_retry(
+        self,
+        messages: list[Msg],
+        tools: Optional[list[dict]],
+        tool_choice: Optional[ToolChoice],
+        **kwargs: Any,
+    ) -> ChatResponse | AsyncGenerator[ChatResponse, None]:
+        """备用模型调用：瞬时故障再给一次机会，避免备用模型单次抖动直接打挂主链路。"""
+        last_error: Optional[BaseException] = None
+        for attempt in range(2):
+            try:
+                return await self._fallback(messages, tools, tool_choice, **kwargs)  # type: ignore[misc]
+            except BaseException as err:
+                if not is_transient_error(err) or attempt >= 1:
+                    raise
+                last_error = err
+                await asyncio.sleep(min(self._retry_base_seconds, 1.0))
+        raise last_error  # type: ignore[misc]
 
     def _publish_fallback(self, reason: str) -> None:
         """限流回退事件（与预算降级共用 model.fallback 事件类型，用 reason 区分）。"""
@@ -222,8 +259,7 @@ def _charge_budget(response: Any) -> None:
     usage 字段各网关存在差异，取不到就不计——**记账失败绝不能影响主链路**。
     """
     try:
-        budget = get_budget()
-        if budget is None or response is None:
+        if response is None:
             return
         usage = _safe_field(response, "usage")
         if usage is None:
@@ -238,7 +274,11 @@ def _charge_budget(response: Any) -> None:
                 or 0
             )
             total = int(prompt) + int(completion)
-        budget.charge("llm", int(total))
+        total = int(total)
+        metrics.inc("leomall_agent_llm_tokens_total", total)
+        budget = get_budget()
+        if budget is not None:
+            budget.charge("llm", total)
     except Exception as err:  # noqa: BLE001
         logger.debug("Token 记账跳过（不影响主链路）：%s", err)
 
@@ -269,10 +309,17 @@ def create_chat_model(
         if settings.llm_fallback_model and settings.llm_fallback_model != settings.llm_model
         else None
     )
+    # 轻量模型：预算进入 lite/minimal 档时使用（LLM_LITE_MODEL 未配置则不切换）
+    lite = (
+        OpenAIChatModel(model=settings.llm_lite_model, **common)
+        if settings.llm_lite_model and settings.llm_lite_model != settings.llm_model
+        else None
+    )
     return ThrottledChatModel(
         model=settings.llm_model,
         throttle=throttle or GatewayThrottle(settings.llm_max_concurrency, settings.llm_min_interval_seconds),
         fallback=fallback,
+        lite=lite,
         max_transient_retries=settings.llm_max_retries,
         bus=bus,
         **common,

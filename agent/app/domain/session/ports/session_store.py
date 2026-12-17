@@ -15,9 +15,21 @@ from typing import Optional
 
 class SessionStore(ABC):
     @abstractmethod
-    async def save(self, session_id: str, state_json: str) -> None:
-        """保存 AgentState 全量快照（JSON 字符串）。"""
+    async def save(
+        self,
+        session_id: str,
+        state_json: str,
+        expected_version: Optional[int] = None,
+    ) -> bool:
+        """保存 AgentState 全量快照（JSON 字符串）。
+
+        expected_version 非空时做乐观锁校验：版本不一致返回 False 且不覆盖。
+        """
 
     @abstractmethod
     async def load(self, session_id: str) -> Optional[str]:
         """读取快照；不存在返回 None。"""
+
+    async def load_with_version(self, session_id: str) -> tuple[Optional[str], int]:
+        """读取快照与其版本号（不支持版本的存储默认版本 0）。"""
+        return await self.load(session_id), 0

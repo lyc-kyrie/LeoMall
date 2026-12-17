@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """web_search_tool
 
-Web 实时资料兜底工具（Tavily HTTP API）：跨境政策、关税规则、清关限制、
-商品评测趋势等模型知识覆盖不到的问题走这里。
+Web 实时资料兜底工具（Tavily HTTP API）：商品评测、品牌口碑、通用生活知识等
+模型知识覆盖不到的问题走这里（只做国内商城导购相关的外部资料补充）。
 
 TAVILY_API_KEY 未配置时组装根不注册本工具（Agent 看不到它）。
 
@@ -23,31 +23,38 @@ _TAVILY_ENDPOINT = "https://api.tavily.com/search"
 
 def build_web_search_tool(settings: Settings, bus: TradeEventBus):
     api_key = settings.tavily_api_key
+    client: httpx.AsyncClient | None = None
 
     async def web_search_tool(query: str, max_results: int = 5) -> ToolChunk:
-        """联网搜索外部实时资料（跨境政策 / 关税规则 / 清关限制 / 评测趋势）。
+        """联网搜索外部实时资料（商品评测、品牌口碑、通用生活知识）。
 
         Args:
             query (`str`):
-                搜索关键词，如 "美国 800 美元免税额度 最新政策"。
+                搜索关键词，如 "露营灯 选购 评测"。
             max_results (`int`):
-                返回结果条数，默认 5。
+                返回结果条数，默认 5，最多 10。
         """
+        nonlocal client
         session_id = ShoppingContext.current_session_id()
         bus.publish(session_id, "tool.invoke", {"tool": "web_search_tool", "args": {"query": query}})
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
-                response = await client.post(
-                    _TAVILY_ENDPOINT,
-                    json={
-                        "api_key": api_key,
-                        "query": query,
-                        "max_results": max_results,
-                        "search_depth": "basic",
-                    },
-                )
-                response.raise_for_status()
-                body = response.json()
+            count = max(1, min(int(max_results), 10))
+        except (TypeError, ValueError):
+            count = 5
+        try:
+            if client is None:
+                client = httpx.AsyncClient(timeout=15)
+            response = await client.post(
+                _TAVILY_ENDPOINT,
+                json={
+                    "api_key": api_key,
+                    "query": query,
+                    "max_results": count,
+                    "search_depth": "basic",
+                },
+            )
+            response.raise_for_status()
+            body = response.json()
             results = [
                 {"title": item.get("title", ""), "url": item.get("url", ""), "content": item.get("content", "")[:500]}
                 for item in body.get("results", [])

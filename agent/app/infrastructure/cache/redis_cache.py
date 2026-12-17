@@ -129,6 +129,14 @@ class RedisCache:
             logger.warning("Redis 滑窗计数失败，按不限流处理：%s（%s）", key, err)
             return 0
 
+    async def zrem(self, key: str, member: str) -> None:
+        if self._client is None:
+            return
+        try:
+            await self._client.zrem(key, member)
+        except Exception:  # noqa: BLE001 —— 释放失败交给过期清理
+            pass
+
     async def close(self) -> None:
         if self._client is None:
             return

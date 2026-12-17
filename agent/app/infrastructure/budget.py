@@ -45,6 +45,10 @@ FALLBACK_NOTICE = (
 )
 
 
+class BudgetExhausted(Exception):
+    """请求级 Token 预算进入 fallback 档：不再调用模型，由编排层做确定性收尾。"""
+
+
 @dataclass
 class TokenBudget:
     """一条意图的 Token 账本。"""

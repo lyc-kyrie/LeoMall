@@ -93,8 +93,15 @@ class JsonFileSessionStore(SessionStore):
     def _path(self, session_id: str) -> Path:
         return self._dir / f"{_safe_name(session_id)}.json"
 
-    async def save(self, session_id: str, state_json: str) -> None:
+    async def save(
+        self,
+        session_id: str,
+        state_json: str,
+        expected_version: Optional[int] = None,
+    ) -> bool:
+        # 文件形态由上层会话锁保证同进程串行；多进程部署应使用 SQL 存储的乐观锁
         self._path(session_id).write_text(state_json, encoding="utf-8")
+        return True
 
     async def load(self, session_id: str) -> Optional[str]:
         path = self._path(session_id)
@@ -133,6 +140,10 @@ class JsonFileConversationStore(ConversationStore):
                 "created_at": turn.created_at,
             },
         )
+
+    async def append_turns(self, turns: list[ConversationTurn]) -> None:
+        for turn in turns:
+            await self.append_turn(turn)
 
     async def append_events(self, events: list[ConversationEventRecord]) -> None:
         for event in events:

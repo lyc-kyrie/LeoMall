@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 import uuid
 from typing import Any, AsyncIterator, Callable, Optional
 
@@ -30,6 +31,9 @@ _GROUP = "leomall-workers"
 _STATUS_PREFIX = "leomall:task:"
 _STATUS_TTL = 3600
 _EVENT_CHANNEL_PREFIX = "leomall:events:"
+# 回收长时间未 ack 的 pending 消息：间隔与空闲阈值（前一个 worker 崩溃后能被接管）
+_PENDING_CLAIM_INTERVAL_SECONDS = 5.0
+_PENDING_IDLE_MS = 60000
 
 
 class RedisStreamTaskQueue(TaskQueue):
@@ -58,6 +62,10 @@ class RedisStreamTaskQueue(TaskQueue):
                     "state": status.state,
                     "final_text": status.final_text,
                     "error": status.error,
+                    "hits": list(status.hits),
+                    "explicit_cards": status.explicit_cards,
+                    "evidence": list(status.evidence),
+                    "stop_reason": status.stop_reason,
                 },
                 ensure_ascii=False,
             ),
@@ -76,6 +84,10 @@ class RedisStreamTaskQueue(TaskQueue):
             final_text=data.get("final_text", ""),
             error=data.get("error", ""),
             queue_position=position,
+            hits=tuple(hit for hit in (data.get("hits") or []) if isinstance(hit, dict)),
+            explicit_cards=bool(data.get("explicit_cards", False)),
+            evidence=tuple(item for item in (data.get("evidence") or []) if isinstance(item, dict)),
+            stop_reason=str(data.get("stop_reason") or ""),
         )
 
     async def depth(self) -> int:
@@ -116,12 +128,34 @@ class RedisStreamTaskQueue(TaskQueue):
         """
         await self.ensure_group()
         in_flight: set[asyncio.Task] = set()
+        last_claim = 0.0
         while not should_stop():
             free_slots = max(0, concurrency - len(in_flight))
             if free_slots == 0:
                 await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
                 in_flight = {task for task in in_flight if not task.done()}
                 continue
+            # 周期性回收长时间未 ack 的 pending 消息（原 worker 崩溃/卡死）
+            now = time.monotonic()
+            if now - last_claim >= _PENDING_CLAIM_INTERVAL_SECONDS:
+                last_claim = now
+                try:
+                    claimed = await self._claim_pending_entries(
+                        consumer_name, idle_ms=_PENDING_IDLE_MS, count=free_slots,
+                    )
+                except Exception as err:  # noqa: BLE001 —— xautoclaim 不可用/失败不影响正常消费
+                    logger.debug("pending 回收跳过：%s", err)
+                    claimed = []
+                for stream_name, message_id, fields in claimed:
+                    in_flight.add(
+                        asyncio.create_task(
+                            self._handle_one(
+                                stream_name, message_id, fields, handler, max_deliveries,
+                            ),
+                        ),
+                    )
+                if claimed:
+                    continue
             try:
                 # 正常流排前：Redis 按传入顺序返回，短会话不会被长会话堵在后面
                 batches = await self._client.xreadgroup(
@@ -195,17 +229,37 @@ class RedisStreamTaskQueue(TaskQueue):
         except Exception:  # noqa: BLE001
             return 1
 
+    async def _claim_pending_entries(
+        self, consumer_name: str, idle_ms: int = _PENDING_IDLE_MS, count: int = 10,
+    ) -> list[tuple[str, str, dict]]:
+        """从两条流 XAUTOCLAIM 认领空闲超时的 pending 条目（按流各自认领）。"""
+        claimed: list[tuple[str, str, dict]] = []
+        for stream in (_STREAM, _LARGE_STREAM):
+            try:
+                result = await self._client.xautoclaim(
+                    stream, _GROUP, consumer_name, min_idle_time=idle_ms, count=count,
+                )
+            except Exception as err:  # noqa: BLE001
+                logger.debug("pending 回收失败：%s（%s）", stream, err)
+                continue
+            entries = result[1] if len(result) > 1 else []
+            for message_id, fields in entries:
+                if not fields or message_id is None:
+                    continue
+                mid = message_id.decode() if isinstance(message_id, bytes) else str(message_id)
+                claimed.append((stream, mid, fields))
+        return claimed
+
     async def claim_stale(self, consumer_name: str, idle_ms: int = 60000) -> list[IntentTask]:
-        """把长时间没 ack 的消息领回来（前一个 worker 挂了的情况）。"""
-        try:
-            result = await self._client.xautoclaim(
-                _STREAM, _GROUP, consumer_name, min_idle_time=idle_ms, count=10,
-            )
-        except Exception:  # noqa: BLE001
-            return []
-        entries = result[1] if len(result) > 1 else []
+        """把长时间没 ack 的消息领回来（前一个 worker 挂了的情况）。
+
+        注意：XAUTOCLAIM 会把这些消息的归属转到 consumer_name；正常消费路径会在
+        consume() 内直接认领并处理，此方法保留给运维/测试做手工回收查询。
+        """
         tasks: list[IntentTask] = []
-        for _message_id, fields in entries:
+        for _stream, _mid, fields in await self._claim_pending_entries(
+            consumer_name, idle_ms=idle_ms, count=10,
+        ):
             raw = fields.get("payload")
             if raw:
                 try:

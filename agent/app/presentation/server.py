@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
+import hmac
 import json
 import logging
 import re
@@ -36,6 +36,7 @@ import time
 import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response, WebSocket
@@ -43,10 +44,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy import text
 
-from app.application.agents.orchestrator import SubmitIntentInput
+from app.application.agents.card_events import extract_hits_from_events
+from app.application.agents.orchestrator import PUBLIC_ERROR_TEXT, SubmitIntentInput
 from app.composition import Container, build_container
+from app.domain.buyer.preference import dislike_keywords
 from app.domain.catalog.product_search_spec import ProductSearchSpec
 from app.domain.queue.ports.task_queue import IntentTask, TaskStatus
+from app.infrastructure.idempotency import (
+    IDEMPOTENCY_TTL_SECONDS,
+    idempotency_key,
+    intent_fingerprint,
+)
+from app.infrastructure.metrics import metrics as runtime_metrics
 from app.presentation.connection import ConnectionManager
 from app.presentation.dto import (
     CancelOrderRequest,
@@ -62,7 +71,7 @@ logger = logging.getLogger(__name__)
 
 # ---------- 幂等相关常量 ----------
 # 幂等键有效期：同一会话同一句话在此窗口内重复提交视为重复请求
-_IDEMPOTENCY_TTL_SECONDS = 600
+_IDEMPOTENCY_TTL_SECONDS = IDEMPOTENCY_TTL_SECONDS
 # 轮数计数器存活时长：比幂等窗口长得多，让一整段会话都能被正确分类
 _TURN_COUNTER_TTL_SECONDS = 86400
 
@@ -79,7 +88,7 @@ _sync_idem_pending: set[str] = set()             # 正在处理的 fp（用于 4
 
 def _intent_fingerprint(session_id: str, raw_query: str) -> str:
     """幂等指纹：会话 + 原句的 sha256 前 32 位。同一句重复问才算重复，换句话不算。"""
-    return hashlib.sha256(f"{session_id}\n{raw_query}".encode()).hexdigest()[:32]
+    return intent_fingerprint(session_id, raw_query)
 
 
 async def _sync_idem_begin(fp: str) -> tuple[bool, Optional[dict]]:
@@ -150,45 +159,58 @@ _QUERY_SYNONYMS = (
 )
 
 
+# 只移除明确的预算短语：带预算引导词（预算/不超过…）或带货币单位（元/块）才算，
+# 避免把「5件套」「300根」「1.8米」这类规格数字误删成空词。
+_BUDGET_PHRASE_RE = re.compile(
+    r"(?:预算|不超过|不高于|低于|少于|控制在)\s*\d+(?:\.\d+)?\s*(?:元|块|块钱|rmb)?"
+    r"(?:\s*(?:以内|以下|之内|内|左右|能买啥|可以买啥|能买|可以买|搞定))?"
+    r"|\d+(?:\.\d+)?\s*(?:元|块|块钱|rmb)\s*"
+    r"(?:以内|以下|之内|内|左右|能买啥|可以买啥|能买|可以买|搞定)?",
+    flags=re.I,
+)
+
+
 def _expand_query(raw_query: str) -> str:
     """去掉预算短语，补上常见购物意图的同义词，供关键词降级召回使用。
 
     例：「200元以内的床品」→「床品 四件套 被 枕 床单」
     预算本身不进 query，而是作为 price_max_major 硬约束传给检索（见 _local_recommend）。
     """
-    cleaned = re.sub(
-        r"(?:预算|不超过|不高于|低于|少于|控制在)?\s*\d+(?:\.\d+)?\s*(?:元|块|块钱)?\s*"
-        r"(?:以内|以下|之内|内|左右|能买|可以买|搞定)?",
-        " ",
-        raw_query,
-    )
+    cleaned = _BUDGET_PHRASE_RE.sub(" ", raw_query)
     extras = [words for keyword, words in _QUERY_SYNONYMS if keyword in raw_query]
     # 原句可能被清成空串（如只问「200元以内」），此时退回原句
     return " ".join([cleaned.strip(), *extras]).strip() or raw_query
 
 
-def _to_recommendations(hits: list[dict], limit: int = 4) -> list[RecommendationItem]:
-    """把 tool.result 里的商品卡收敛成去重、按分数排序的推荐列表。
+def _to_recommendations(
+    hits: list[dict], limit: int = 4, preserve_order: bool = False,
+) -> list[RecommendationItem]:
+    """把本轮商品卡收敛成去重、截断 4 条的推荐列表。
 
-    上限 4（产品决策 2026-11-25）：多次检索的 hits 会合并，
-    不截断会把探索性检索的无关候选也推给买家。
-    这是「第 2 道钳制」（第 1 道在工具的 top_k、第 3 道在 AgentGateway、第 4 道在前端）。
+    preserve_order=True 用于模型显式提交（recommend_products_tool）或缓存中的
+    有序清单：保留模型推荐顺序；否则按分数排序（兼容多轮原始检索合并）。
     """
-    best: dict[int, dict] = {}  # goods_id -> 该商品分数最高的一次命中
+    best: dict[int, dict] = {}
+    order: list[int] = []
     for hit in hits:
         try:
             goods_id = int(hit["goods_id"])
         except (KeyError, TypeError, ValueError):
-            continue  # 脏数据跳过，不要让一条坏 hit 影响整轮
+            continue
+        if goods_id not in best:
+            order.append(goods_id)
         current = best.get(goods_id)
-        # 同一商品被多轮检索命中时保留分数更高的那条（分数用于排序，也用于后台分析）
-        if current is None or float(hit.get("score") or 0) > float(current.get("score") or 0):
+        # 同一商品多次命中保留分数更高的卡片；显式清单以最后一次提交为准
+        if current is None or float(hit.get("score") or 0) >= float(current.get("score") or 0):
             best[goods_id] = hit
-    ordered = sorted(best.values(), key=lambda h: float(h.get("score") or 0), reverse=True)
+    if preserve_order:
+        ordered = [best[goods_id] for goods_id in order if goods_id in best]
+    else:
+        ordered = sorted(best.values(), key=lambda h: float(h.get("score") or 0), reverse=True)
     return [
         RecommendationItem(
             goods_id=int(h["goods_id"]),
-            rank=index + 1,                       # 1-based 位次，重新排一遍
+            rank=index + 1,
             score=round(float(h.get("score") or 0), 4),
             name=str(h.get("name") or ""),
             brief=str(h.get("brief") or ""),
@@ -197,52 +219,136 @@ def _to_recommendations(hits: list[dict], limit: int = 4) -> list[Recommendation
             counter_price=float(h.get("counter_price") or 0),
             category_name=str(h.get("category_name") or ""),
         )
-        for index, h in enumerate(ordered[:limit])  # 截断 4 条
+        for index, h in enumerate(ordered[:limit])
     ]
 
 
-async def _collect_hits(c: Container, session_id: str, awaitable) -> tuple[str, list[dict]]:
-    """跑一轮 Agent，同时收集本轮 product_search_tool 产生的商品卡事件。
+class _Collected:
+    """一次意图执行收集到的结果集合。
 
-    这是「商品卡走事件、不走模型文本」的具体实现：
-      先订阅会话事件 → 等 Agent 跑完 → 把队列里残留的 tool.result 全捞出来。
-    注意必须在 await 之后 drain：处理期间事件会堆在队列里，不会阻塞 Agent。
+    仍可按旧的 5 元组解包：`final_text, hits, ok, error_code, explicit = ...`；
+    同时通过属性携带 evidence / stop_reason（新增能力不破坏既有调用方）。
+    """
+
+    __slots__ = ("final_text", "hits", "ok", "error_code", "explicit", "evidence", "stop_reason")
+
+    def __init__(
+        self,
+        final_text: str,
+        hits: list[dict],
+        ok: bool,
+        error_code: str,
+        explicit: bool,
+        evidence: Optional[list[dict]] = None,
+        stop_reason: str = "answered",
+    ) -> None:
+        self.final_text = final_text
+        self.hits = hits
+        self.ok = ok
+        self.error_code = error_code
+        self.explicit = explicit
+        self.evidence = list(evidence or [])
+        self.stop_reason = stop_reason
+
+    def __iter__(self):
+        yield self.final_text
+        yield self.hits
+        yield self.ok
+        yield self.error_code
+        yield self.explicit
+
+
+def _evidence_from_events(events) -> list[dict]:
+    """从事件流里提取品类知识证据（去重，保持出现顺序）。"""
+    seen: set[str] = set()
+    ordered: list[dict] = []
+    for event in events:
+        payload = getattr(event, "payload", None)
+        if not isinstance(payload, dict) or payload.get("tool") != "category_insight_tool":
+            continue
+        items = payload.get("evidence")
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("id") or item.get("source") or "")
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            ordered.append(item)
+    return ordered
+
+
+async def _collect_hits(
+    c: Container, session_id: str, awaitable,
+) -> _Collected:
+    """跑一轮 Agent，同时收集本轮商品卡与知识证据事件。
+
+    返回 _Collected（可按 5 元组解包为 final_text, hits, ok, error_code, explicit）：
+      - 优先采用 recommend_products_tool 显式提交的 selected（有序）；
+      - 没有显式提交时才降级用原始 product_search hits；
+      - 编排层显式 ok=False 时不再谎报成功；
+      - evidence / stop_reason 来自编排层结果，用于 DTO 透传。
     """
     queue = c.bus.subscribe(session_id)
     try:
         result = await awaitable
-        # handle_intent 正常返回 AgentResult（有 final_text）；兜底兼容纯字符串返回值
         final_text = result.final_text if hasattr(result, "final_text") else str(result)
-        hits: list[dict] = []
+        ok = bool(getattr(result, "ok", True))
+        error_code = str(getattr(result, "error_code", "") or "")
+        events: list = []
         while not queue.empty():
-            event = queue.get_nowait()
-            payload = event.payload if hasattr(event, "payload") else None
-            # 只认真实检索工具的事件；类别洞察/记忆工具不产商品卡
-            if (
-                getattr(event, "type", "") == "tool.result"
-                and isinstance(payload, dict)
-                and payload.get("tool") == "product_search_tool"
-                and isinstance(payload.get("hits"), list)
-            ):
-                hits.extend(payload["hits"])
-        return final_text, hits
+            events.append(queue.get_nowait())
+        selected, raw = extract_hits_from_events(events)
+        result_hits = list(getattr(result, "hits", ()) or ())
+        explicit = bool(getattr(result, "explicit_cards", False))
+        if result_hits:
+            # 编排层已经汇总好（缓存命中或正常完成）
+            hits = result_hits
+            explicit = explicit or bool(selected)
+        else:
+            hits = selected if selected else raw
+            explicit = bool(selected)
+        result_evidence = [dict(item) for item in (getattr(result, "evidence", ()) or ()) if isinstance(item, dict)]
+        evidence = result_evidence or _evidence_from_events(events)
+        stop_reason = str(getattr(result, "stop_reason", "") or ("answered" if ok else "error"))
+        return _Collected(final_text, hits, ok, error_code, explicit, evidence, stop_reason)
     finally:
         # 必须退订：否则同一 session 的队列会一直堆积到内存里
         c.bus.unsubscribe(session_id, queue)
 
 
-async def _local_recommend(c: Container, raw_query: str) -> tuple[str, list[dict], str]:
-    """无 LLM 密钥时的确定性推荐：直接跑检索链路 + 结构化预算过滤。
+async def _local_recommend(c: Container, raw_query: str, buyer_id: str = "") -> tuple[str, list[dict], str]:
+    """无 LLM 密钥时的确定性推荐：直接跑检索链路 + 结构化预算/偏好过滤。
 
     保证 leomall 集成在零外部密钥条件下也能端到端跑通与验收。
     正式环境配置 LLM_API_KEY 后会自动走完整 Agent 链路。
     返回 (回复文案, hits, 召回策略)，由调用方组装成 SubmitIntentResponse（model=local-fallback / degraded=True）。
     """
     budget = _parse_budget(raw_query)
+    # 本地降级也遵守买家 dislike 黑名单，与正式检索链路口径一致
+    exclude_terms: tuple[str, ...] = ()
+    preference_store = getattr(c, "preference_store", None)
+    if buyer_id and preference_store is not None:
+        try:
+            preferences = await preference_store.list_by_buyer(buyer_id)
+            keywords: list[str] = []
+            for preference in preferences:
+                if preference.kind != "dislike":
+                    continue
+                for keyword in dislike_keywords(preference.statement):
+                    if keyword not in keywords:
+                        keywords.append(keyword)
+            exclude_terms = tuple(keywords)
+        except Exception as err:  # noqa: BLE001 —— 偏好读取失败不阻断本地推荐
+            logger.warning("本地推荐读取偏好失败：%s", err)
     spec = ProductSearchSpec(
         normalized_query=_expand_query(raw_query),  # 口语 → 商品词
         top_k=4,                                   # 上限 4（与全局产品决策一致）
         price_max_major=budget,                    # 预算作为硬约束，单位「元」
+        exclude_terms=exclude_terms,
     )
     result = await c.catalog_search.execute(spec)
     hits: list[dict] = list(result["hits"])
@@ -250,10 +356,16 @@ async def _local_recommend(c: Container, raw_query: str) -> tuple[str, list[dict
     # 关键词完全没命中时给热卖/新品，避免用户看到空回复
     if not hits:
         products = await c.product_repo.list_all()
-        pool = [
-            p for p in products
-            if p.is_on_sale and (budget is None or p.retail_price <= budget)
-        ]
+        pool = []
+        for p in products:
+            if not p.is_on_sale:
+                continue
+            if budget is not None and p.retail_price > budget:
+                continue
+            haystack = p.searchable_text().lower()
+            if exclude_terms and any(term.lower() in haystack for term in exclude_terms):
+                continue
+            pool.append(p)
         # 排序键：热卖 > 新品 > sort_order 越小越靠前（-p.sort_order 实现升序）
         pool.sort(key=lambda p: (p.is_hot, p.is_new, -p.sort_order), reverse=True)
         hits = [{**p.to_card(), "score": 0.0} for p in pool[: spec.top_k]]
@@ -288,21 +400,33 @@ def build_app() -> FastAPI:
         """
         c = state.get("c")
         expected = c.settings.internal_api_token if c else ""
-        if expected and x_internal_token != expected:
+        if expected and not (
+            x_internal_token is not None
+            and hmac.compare_digest(x_internal_token.encode("utf-8"), expected.encode("utf-8"))
+        ):
             # 401 会让 Java 侧 AgentGateway 抛 IOException → 控制器回 802
             raise HTTPException(status_code=401, detail="内部 token 无效")
 
     async def _forward_remote_events(c: Container) -> None:
-        """把其他进程（worker）广播的事件转发给本进程的 WS 订阅者。"""
+        """把其他进程（worker）广播的事件转发给本进程的 WS/SSE 订阅者。
+
+        Pub/Sub 连接断开后不能直接退出，否则队列模式下 worker 的 token/商品卡
+        事件永久到不了 API 进程。这里按指数退避持续重连。
+        """
         if c.backplane is None:
             return  # 单进程部署无背板，无需转发
-        try:
-            async for event in c.backplane.listen():
-                c.bus.deliver_local(event)  # 投递到本进程的事件总线
-        except asyncio.CancelledError:
-            raise  # 关停时的正常取消，继续上抛让 lifespan 能 await 到
-        except Exception as err:  # noqa: BLE001
-            logger.warning("事件背板监听中断：%s", err)
+        backoff = 1.0
+        while True:
+            try:
+                async for event in c.backplane.listen():
+                    backoff = 1.0
+                    c.bus.deliver_local(event)
+            except asyncio.CancelledError:
+                raise  # 关停时的正常取消，继续上抛让 lifespan 能 await 到
+            except Exception as err:  # noqa: BLE001
+                logger.warning("事件背板监听中断，%.1fs 后重连：%s", backoff, err)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 30.0)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -327,8 +451,13 @@ def build_app() -> FastAPI:
             while True:
                 await asyncio.sleep(c.settings.catalog_refresh_seconds)
                 try:
+                    before = c.product_repo.version
                     count = c.product_repo.reload()
-                    logger.info("商品快照定时热加载完成：%d 件", count)
+                    if c.product_repo.version != before and c.index_sync is not None:
+                        await c.index_sync.sync()
+                        logger.info("商品快照热加载并增量同步向量索引完成：%d 件", count)
+                    else:
+                        logger.info("商品快照定时热加载完成：%d 件", count)
                 except Exception as err:  # noqa: BLE001
                     # 热加载失败不能让循环退出：下一轮还会再试
                     logger.warning("商品快照热加载失败：%s", err)
@@ -336,11 +465,32 @@ def build_app() -> FastAPI:
         # 0 表示关闭定时热加载（测试/离线环境常用）
         if c.settings.catalog_refresh_seconds > 0:
             state["catalog_refresher"] = asyncio.create_task(_refresh_catalog())
+
+        async def _retention_cleanup() -> None:
+            while True:
+                try:
+                    days = c.settings.conversation_retention_days
+                    if days > 0 and c.db_engine is not None:
+                        from app.infrastructure.persistence.sql.repositories import (
+                            SqlConversationStore,
+                        )
+                        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+                        removed = await SqlConversationStore(c.db_engine).purge_before(cutoff)
+                        if any(removed.values()):
+                            logger.info("会话保留期清理完成：%s", removed)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as err:  # noqa: BLE001 —— 清理失败不影响服务
+                    logger.warning("会话保留期清理失败：%s", err)
+                await asyncio.sleep(6 * 3600)
+
+        if c.settings.conversation_retention_days > 0:
+            state["retention"] = asyncio.create_task(_retention_cleanup())
         try:
             yield  # 服务运行期
         finally:
             # 关停顺序：先取消后台任务（等它们真正退出），再关容器
-            for key in ("forwarder", "catalog_refresher"):
+            for key in ("forwarder", "catalog_refresher", "retention"):
                 task = state.pop(key, None)
                 if task is not None:
                     task.cancel()
@@ -384,16 +534,35 @@ def build_app() -> FastAPI:
         return response
 
     @api.get("/metrics")
-    async def metrics() -> PlainTextResponse:
+    async def metrics_endpoint() -> PlainTextResponse:
         """D4：Prometheus 抓取入口（只暴露聚合计数，不含订单/用户数据）。"""
-        lines = [
-            "# HELP leomall_agent_http_requests_total Agent HTTP 请求数",
-            "# TYPE leomall_agent_http_requests_total counter",
-        ]
+        lines = []
+        count = 0
         for (method, path, status), value in sorted(http_requests.items()):
+            if count == 0:
+                lines.extend([
+                    "# HELP leomall_agent_http_requests_total Agent HTTP 请求数",
+                    "# TYPE leomall_agent_http_requests_total counter",
+                ])
             lines.append(
                 f'leomall_agent_http_requests_total{{method="{method}",path="{path}",status="{status}"}} {value}'
             )
+            count += 1
+        # 运行态 HTTP 聚合（LLM 时延/错误、工具错误、语义缓存、会话状态）先写入快照
+        c = state.get("c")
+        if c is not None:
+            runtime_metrics.set_gauge(
+                "leomall_agent_active_sessions",
+                getattr(c.orchestrator, "active_session_count", 0),
+            )
+            if c.task_queue is not None:
+                try:
+                    runtime_metrics.set_gauge(
+                        "leomall_agent_queue_depth", float(await c.task_queue.depth()),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+        lines.extend(runtime_metrics.render())
         return PlainTextResponse("\n".join(lines) + "\n")
 
     @api.get("/health")
@@ -467,6 +636,17 @@ def build_app() -> FastAPI:
             "local_fallback": c.settings.local_fallback,
         }
 
+    @api.post("/admin/index/rebuild", dependencies=[Depends(require_internal_token)])
+    async def rebuild_index() -> dict:
+        """手动重建/同步向量索引（后台导出新快照后也可等定时热加载自动同步）。"""
+        c = container()
+        if c.index_sync is None:
+            raise HTTPException(status_code=503, detail="当前为本地降级模式，未启用向量索引")
+        ok = await c.index_sync.sync()
+        if not ok:
+            raise HTTPException(status_code=503, detail="向量索引同步失败，请检查快照与 embedding 服务")
+        return {"status": "ok", "catalog_count": c.product_repo.count}
+
     @api.post("/commerce/intents", response_model=SubmitIntentResponse,
               dependencies=[Depends(require_internal_token)])
     async def submit_intent(body: SubmitIntentRequest) -> SubmitIntentResponse:
@@ -480,15 +660,29 @@ def build_app() -> FastAPI:
 
         # 无 LLM 密钥（或显式 LOCAL_FALLBACK=1）时走确定性推荐，保证链路可用
         if c.settings.local_fallback:
-            final_text, hits, strategy = await _local_recommend(c, body.raw_query)
-            return SubmitIntentResponse(
-                shopping_session_id=session_id,
-                final_text=final_text,
-                recommendations=_to_recommendations(hits),
-                model="local-fallback",  # 前端/后台据此识别「降级模式」
-                degraded=True,
-                recall_strategy=strategy,
-            )
+            fp = _intent_fingerprint(session_id, body.raw_query)
+            hit, cached = await _sync_idem_begin(fp)
+            if hit:
+                logger.info("本地降级同步幂等命中：session=%s", session_id)
+                return SubmitIntentResponse(**cached)
+            try:
+                final_text, hits, strategy = await _local_recommend(
+                    c, body.raw_query, buyer_id=body.buyer_id,
+                )
+                response = SubmitIntentResponse(
+                    shopping_session_id=session_id,
+                    final_text=final_text,
+                    recommendations=_to_recommendations(hits),
+                    model="local-fallback",  # 前端/后台据此识别「降级模式」
+                    degraded=True,
+                    recall_strategy=strategy,
+                    stop_reason="degraded",
+                )
+                await _sync_idem_finish(fp, response.model_dump())
+                return response
+            except BaseException:
+                await _sync_idem_finish(fp, None)
+                raise
 
         # 组装编排层入参（application 层不认识 HTTP DTO，只认识 SubmitIntentInput）
         intent = SubmitIntentInput(
@@ -508,16 +702,23 @@ def build_app() -> FastAPI:
                 # cached 是 model_dump 的字典，直接展开成 DTO
                 return SubmitIntentResponse(**cached)
             try:
-                # 跑 Agent 并收集本轮商品卡事件
-                final_text, hits = await _collect_hits(
+                # 跑 Agent 并收集本轮商品卡 / 知识证据事件
+                collected = await _collect_hits(
                     c, session_id, c.orchestrator.handle_intent(intent),
                 )
+                final_text, hits, ok, error_code, explicit = collected
+                if not ok:
+                    # 失败结果绝不缓存，也不伪装成成功 200；交给 BFF 统一 802 兜底
+                    logger.warning("同步意图执行失败：session=%s code=%s", session_id, error_code)
+                    raise HTTPException(status_code=503, detail=PUBLIC_ERROR_TEXT)
                 response = SubmitIntentResponse(
                     shopping_session_id=session_id,
                     final_text=final_text,
-                    recommendations=_to_recommendations(hits),
+                    recommendations=_to_recommendations(hits, preserve_order=explicit),
                     model=c.settings.llm_model,
                     degraded=False,
+                    evidence=collected.evidence,
+                    stop_reason=collected.stop_reason,
                 )
                 # 只有成功才写缓存；失败交给 finally 分支释放登记
                 await _sync_idem_finish(fp, response.model_dump())
@@ -529,13 +730,19 @@ def build_app() -> FastAPI:
 
         # ---- 有队列：入队 + 等结果（worker 在别的进程消费）----
         task_id = await _enqueue(c, intent)
-        final_text = await _await_result(c, task_id, session_id)
-        # 队列模式下 worker 在别的进程，事件经 backplane 转发；这里不重复订阅，
-        # 推荐结果由 BFF 侧按 reply 中的商品名兜底展示（P0 默认不启用 Redis 队列）。
+        collected = await _await_result(c, task_id, session_id)
+        final_text, hits, ok, error_code, explicit = collected
+        if not ok:
+            logger.warning("队列意图执行失败：session=%s task=%s code=%s", session_id, task_id, error_code)
+            raise HTTPException(status_code=503, detail=PUBLIC_ERROR_TEXT)
         return SubmitIntentResponse(
             shopping_session_id=session_id,
             final_text=final_text,
+            recommendations=_to_recommendations(hits, preserve_order=explicit),
             model=c.settings.llm_model,
+            degraded=False,
+            evidence=collected.evidence,
+            stop_reason=collected.stop_reason,
         )
 
     @api.post("/commerce/intents/stream", dependencies=[Depends(require_internal_token)])
@@ -565,14 +772,11 @@ def build_app() -> FastAPI:
 
         async def event_stream():
             """生成器：StreamingResponse 会逐块把这个 yield 出去。"""
-            if c.task_queue is not None:
-                # 队列启用：与同步端点同一条入队-等待路径（含幂等），一次性 final，无 token 流
-                resp = await submit_intent(body)
-                yield sse("final", resp.model_dump())
-                return
             if c.settings.local_fallback:
                 # 本地降级：没有 LLM 就没有 token 流，直接给一次 final（Java/H5 仍按同一协议解析）
-                final_text, hits, strategy = await _local_recommend(c, body.raw_query)
+                final_text, hits, strategy = await _local_recommend(
+                    c, body.raw_query, buyer_id=body.buyer_id,
+                )
                 resp = SubmitIntentResponse(
                     shopping_session_id=session_id,
                     final_text=final_text,
@@ -580,6 +784,7 @@ def build_app() -> FastAPI:
                     model="local-fallback",
                     degraded=True,
                     recall_strategy=strategy,
+                    stop_reason="degraded",
                 )
                 yield sse("final", resp.model_dump())
                 return
@@ -591,34 +796,138 @@ def build_app() -> FastAPI:
                 currency=body.currency,
                 raw_query=body.raw_query,
             )
-            # 1) 先订阅再起任务：反过来会漏掉任务刚开始就发出的早期事件
+
+            # 1) 先订阅再入队/起任务：反过来会漏掉早期事件（worker 可能立刻开跑）
             queue = c.bus.subscribe(session_id)
-            task = asyncio.create_task(c.orchestrator.handle_intent(intent))
-            hits: list[dict] = []
+            task: Optional[asyncio.Task] = None
+            state: dict = {"selected": [], "raw": [], "evidence": []}
+            token_buf: list[str] = []
+            token_chars = 0
+
+            def flush_tokens() -> Optional[str]:
+                nonlocal token_chars
+                if not token_buf:
+                    return None
+                text = "".join(token_buf)
+                token_buf.clear()
+                token_chars = 0
+                return sse("delta", {"token": text})
 
             def drain_event(event) -> Optional[str]:
-                """处理一个总线事件：token.delta 转 SSE 文本；tool.result 收 hits；其它忽略。"""
+                """处理一个总线事件：token.delta 聚合后转 SSE；reset 透传；tool.result 收商品卡。"""
+                nonlocal token_chars
                 etype = getattr(event, "type", "")
                 payload = event.payload if hasattr(event, "payload") else None
                 if etype == "token.delta" and isinstance(payload, dict):
-                    return sse("delta", {"token": str(payload.get("token") or "")})
-                if (
-                    etype == "tool.result"
-                    and isinstance(payload, dict)
-                    and payload.get("tool") == "product_search_tool"
-                    and isinstance(payload.get("hits"), list)
-                ):
-                    # 2) 商品卡唯一来源：工具事件里的 hits（可能多轮检索，全部累加）
-                    hits.extend(payload["hits"])
+                    token = str(payload.get("token") or "")
+                    if not token:
+                        return None
+                    token_buf.append(token)
+                    token_chars += len(token)
+                    # 按 64 字符批量发送；时间维度靠 50ms 的队列等待超时 flush 兜底
+                    if token_chars >= 64:
+                        return flush_tokens()
+                    return None
+                if etype == "stream.reset" and isinstance(payload, dict):
+                    # 上游重试：丢弃尚未发出的旧片段，通知前端清空已累积文本
+                    token_buf.clear()
+                    token_chars = 0
+                    return sse("reset", {"attempt": payload.get("attempt", 1)})
+                if etype == "tool.result" and isinstance(payload, dict):
+                    selected, raw = extract_hits_from_events([event])
+                    if selected:
+                        state["selected"] = selected
+                    if raw:
+                        state["raw"].extend(raw)
+                    if payload.get("tool") == "category_insight_tool":
+                        items = payload.get("evidence")
+                        if isinstance(items, list):
+                            state["evidence"].extend(item for item in items if isinstance(item, dict))
                 return None
 
+            def build_final(
+                text: str, hits: list[dict], explicit: bool, degraded: bool = False,
+                evidence: Optional[list[dict]] = None, stop_reason: str = "",
+            ) -> str:
+                resp = SubmitIntentResponse(
+                    shopping_session_id=session_id,
+                    final_text=text,
+                    recommendations=_to_recommendations(hits, preserve_order=explicit),
+                    model=c.settings.llm_model,
+                    degraded=degraded,
+                    evidence=[item for item in (evidence or []) if isinstance(item, dict)],
+                    stop_reason=stop_reason,
+                )
+                return sse("final", resp.model_dump())
+
             try:
-                # 边跑边推：0.25s 轮询队列，既能及时把 token 推出去，又不会忙等
+                if c.task_queue is not None:
+                    # 队列模式：入队后继续消费本会话事件（worker 经 Redis 背板转发），
+                    # 既有 token.delta 流式，也能通过 final.result / 状态拿到商品卡
+                    task_id = await _enqueue(c, intent)
+                    deadline = time.monotonic() + c.settings.queue_wait_seconds
+                    final_payload: Optional[dict] = None
+                    while time.monotonic() < deadline:
+                        # 有未发 token 时用 50ms 窗口 flush 一次，否则 250ms 轮询任务状态
+                        idle_timeout = 0.05 if token_buf else 0.25
+                        try:
+                            event = await asyncio.wait_for(queue.get(), timeout=idle_timeout)
+                        except asyncio.TimeoutError:
+                            out = flush_tokens()
+                            if out:
+                                yield out
+                            status = await c.task_queue.get_status(task_id)
+                            if status is not None and status.state == "done":
+                                final_payload = {
+                                    "text": status.final_text,
+                                    "hits": list(status.hits),
+                                    "explicit_cards": status.explicit_cards,
+                                    "evidence": list(status.evidence),
+                                    "stop_reason": status.stop_reason,
+                                }
+                                break
+                            if status is not None and status.state == "failed":
+                                yield sse("error", {"message": PUBLIC_ERROR_TEXT})
+                                return
+                            continue
+                        if event.type == "final.result" and isinstance(event.payload, dict):
+                            final_payload = event.payload
+                            break
+                        out = drain_event(event)
+                        if out:
+                            yield out
+                    if final_payload is None:
+                        logger.warning("队列流式等待超时：session=%s task=%s", session_id, task_id)
+                        yield sse("error", {"message": PUBLIC_ERROR_TEXT})
+                        return
+                    out = flush_tokens()
+                    if out:
+                        yield out
+                    payload_hits = final_payload.get("hits")
+                    hits = payload_hits if isinstance(payload_hits, list) and payload_hits else (
+                        state["selected"] or state["raw"]
+                    )
+                    explicit = bool(final_payload.get("explicit_cards") or state["selected"])
+                    payload_evidence = final_payload.get("evidence")
+                    yield build_final(
+                        str(final_payload.get("text") or ""), hits, explicit,
+                        bool(final_payload.get("degraded", False)),
+                        evidence=payload_evidence if isinstance(payload_evidence, list) else list(state.get("evidence") or []),
+                        stop_reason=str(final_payload.get("stop_reason") or "answered"),
+                    )
+                    return
+
+                # 单进程直跑：先起任务，边跑边推 token
+                task = asyncio.create_task(c.orchestrator.handle_intent(intent))
                 while not task.done():
+                    idle_timeout = 0.05 if token_buf else 0.25
                     try:
-                        event = await asyncio.wait_for(queue.get(), timeout=0.25)
+                        event = await asyncio.wait_for(queue.get(), timeout=idle_timeout)
                     except asyncio.TimeoutError:
-                        continue  # 这段时间没有新事件，回到循环检查 task 是否结束
+                        out = flush_tokens()
+                        if out:
+                            yield out
+                        continue
                     out = drain_event(event)
                     if out:
                         yield out
@@ -627,23 +936,29 @@ def build_app() -> FastAPI:
                     out = drain_event(queue.get_nowait())
                     if out:
                         yield out
-                result = await task  # 取最终结果（异常会在 await 处抛出，进入下面 except）
-                resp = SubmitIntentResponse(
-                    shopping_session_id=session_id,
-                    final_text=result.final_text,
-                    recommendations=_to_recommendations(hits),  # 去重 + 排序 + 截断 4
-                    model=c.settings.llm_model,
-                    degraded=False,
+                out = flush_tokens()
+                if out:
+                    yield out
+                result = await task
+                if not getattr(result, "ok", True):
+                    yield sse("error", {"message": PUBLIC_ERROR_TEXT})
+                    return
+                result_hits = list(getattr(result, "hits", ()) or ())
+                hits = result_hits or state["selected"] or state["raw"]
+                explicit = bool(getattr(result, "explicit_cards", False) or state["selected"])
+                yield build_final(
+                    result.final_text, hits, explicit,
+                    bool(getattr(result, "degraded", False)),
+                    evidence=list(getattr(result, "evidence", ()) or ()),
+                    stop_reason=str(getattr(result, "stop_reason", "") or "answered"),
                 )
-                yield sse("final", resp.model_dump())
-            except Exception as err:  # noqa: BLE001 —— 流内异常转 error 事件，连接正常收尾
-                # 3) 不炸连接：已经开始的 SSE 不能改 HTTP 状态码，只能发一个 error 事件
-                logger.exception("流式意图处理失败")
-                yield sse("error", {"message": str(err)})
+            except Exception:  # noqa: BLE001 —— 流内异常只发脱敏 error 事件，连接正常收尾
+                logger.exception("流式意图处理失败：session=%s", session_id)
+                yield sse("error", {"message": PUBLIC_ERROR_TEXT})
             finally:
                 # 无论正常/异常/客户端断开，都要退订并取消未完成的 Agent 任务
                 c.bus.unsubscribe(session_id, queue)
-                if not task.done():
+                if task is not None and not task.done():
                     task.cancel()
 
         return StreamingResponse(
@@ -737,7 +1052,7 @@ async def _enqueue(c: Container, intent: SubmitIntentInput) -> str:
     这一步对写操作（下单）尤其关键：重复消费等于重复下单。
     """
     fingerprint = _intent_fingerprint(intent.shopping_session_id, intent.raw_query)
-    idem_key = f"idem:{fingerprint}"
+    idem_key = idempotency_key(fingerprint)
     task_id = f"task-{uuid.uuid4().hex[:12]}"
 
     # SETNX：抢到才入队；抢不到说明重复（或别人正在抢），读回已有 task_id 复用
@@ -748,27 +1063,37 @@ async def _enqueue(c: Container, intent: SubmitIntentInput) -> str:
             logger.info("幂等命中，复用已有任务：%s", previous)
             return previous
 
-    await c.task_queue.enqueue(  # type: ignore[union-attr]
-        IntentTask(
-            task_id=task_id,
-            shopping_session_id=intent.shopping_session_id,
-            buyer_id=intent.buyer_id,
-            locale=intent.locale,
-            currency=intent.currency,
-            raw_query=intent.raw_query,
-            priority=await _queue_priority(c, intent.shopping_session_id),
-        ),
-    )
-    await c.task_queue.set_status(TaskStatus(task_id=task_id, state="queued"))  # type: ignore[union-attr]
+    try:
+        await c.task_queue.enqueue(  # type: ignore[union-attr]
+            IntentTask(
+                task_id=task_id,
+                shopping_session_id=intent.shopping_session_id,
+                buyer_id=intent.buyer_id,
+                locale=intent.locale,
+                currency=intent.currency,
+                raw_query=intent.raw_query,
+                priority=await _queue_priority(c, intent.shopping_session_id),
+            ),
+        )
+        await c.task_queue.set_status(TaskStatus(task_id=task_id, state="queued"))  # type: ignore[union-attr]
+    except BaseException:
+        # 入队失败也必须释放幂等键，否则同一句话在 TTL 内重试只会拿回不存在的 task_id
+        if acquired:
+            with contextlib.suppress(Exception):
+                await c.cache.delete(idem_key)
+        raise
     c.bus.publish(intent.shopping_session_id, "task.queued", {"task_id": task_id})
     return task_id
 
 
-async def _await_result(c: Container, task_id: str, session_id: str) -> str:
-    """等 worker 跑完。
+async def _await_result(
+    c: Container, task_id: str, session_id: str,
+) -> _Collected | tuple[str, list[dict], bool, str, bool]:
+    """等 worker 跑完，返回 _Collected（可按 5 元组解包）。
 
-    优先等 final.result 事件（实时）；同时定期查任务状态兜底——
-    worker 崩溃或任务进死信时事件永远不会来，只靠等事件会把请求挂死。
+    优先等 final.result 事件（实时，带 hits）：携带 evidence / stop_reason；
+    同时定期查任务状态兜底——worker 崩溃或任务进死信时事件永远不会来，
+    只靠等事件会把请求挂死。
     """
     queue = c.bus.subscribe(session_id)
     deadline = time.monotonic() + c.settings.queue_wait_seconds  # 总等待上限
@@ -777,16 +1102,33 @@ async def _await_result(c: Container, task_id: str, session_id: str) -> str:
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=2.0)
             except asyncio.TimeoutError:
-                # 2s 没事件就查一次任务状态（兜底路径）
                 status = await c.task_queue.get_status(task_id)  # type: ignore[union-attr]
                 if status is not None and status.state == "done":
-                    return status.final_text
+                    return _Collected(
+                        status.final_text, list(status.hits), True, "", status.explicit_cards,
+                        list(status.evidence), status.stop_reason or "answered",
+                    )
                 if status is not None and status.state == "failed":
-                    return f"[error] {status.error}"
+                    return _Collected(
+                        PUBLIC_ERROR_TEXT, [], False, status.error or "failed", False,
+                        [], "error",
+                    )
                 continue
             if event.type == "final.result":
-                return str(event.payload.get("text", ""))
-        return "[error] 处理超时，请稍后重试或改用异步接口查询任务状态"
+                payload = event.payload if isinstance(event.payload, dict) else {}
+                hits = payload.get("hits")
+                evidence = payload.get("evidence")
+                return _Collected(
+                    str(payload.get("text", "")),
+                    [hit for hit in hits if isinstance(hit, dict)] if isinstance(hits, list) else [],
+                    True,
+                    "",
+                    bool(payload.get("explicit_cards", False)),
+                    [item for item in evidence if isinstance(item, dict)] if isinstance(evidence, list) else [],
+                    str(payload.get("stop_reason") or "answered"),
+                )
+            # task.queued / token.delta / error(retrying) 等事件继续等 final.result
+        return _Collected(PUBLIC_ERROR_TEXT, [], False, "timeout", False, [], "error")
     finally:
         c.bus.unsubscribe(session_id, queue)
 

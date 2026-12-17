@@ -20,7 +20,8 @@ AgentState 每轮落盘 DATA_DIR/sessions/，服务重启后恢复多轮对话�
 from __future__ import annotations
 
 import logging
-from typing import Optional
+import time
+from typing import Callable, Optional
 
 from agentscope.agent import Agent, ReActConfig
 from agentscope.state import AgentState
@@ -35,16 +36,20 @@ from agentscope.tool import (
 
 from app.application.agents.context_policy import build_context_config
 from app.application.agents.permissions import allow_business_tools
+from app.application.agents.recommendation_registry import RecommendationRegistry
 from app.application.agents.search_agent import SearchAgentFactory
 from app.application.agents.trade_agent import TradeAgentFactory
 from app.application.harness.assertions import SequencingTracker
 from app.application.harness.loop_detector import LoopDetector
+from app.application.harness.tool_budget import ToolBudgetTracker
 from app.application.memory.preference_selector import PreferenceSelector
 from app.application.prompts.loader import load_prompts
 from app.application.tools.forget_preference_tool import build_forget_preference_tool
+from app.application.tools.recommend_products_tool import build_recommend_products_tool
 from app.application.tools.remember_preference_tool import build_remember_preference_tool
 from app.application.tools.task_dispatch_tool import build_task_dispatch_tool
 from app.domain.buyer.preference import PreferenceStore
+from app.domain.catalog.shopping_case import ShoppingCaseStore
 from app.domain.session.ports.session_store import SessionStore
 from app.infrastructure.eventbus import TradeEventBus
 from app.infrastructure.harness_middleware import HarnessToolMiddleware
@@ -55,6 +60,7 @@ from app.infrastructure.resilience import (
     ToolResilienceMiddleware,
 )
 from app.infrastructure.settings import Settings
+from app.infrastructure.tool_budget_middleware import ToolBudgetMiddleware
 from app.infrastructure.tracing import build_agent_middlewares
 
 logger = logging.getLogger(__name__)
@@ -75,8 +81,13 @@ class MainAgentFactory:
         sequencing: Optional[SequencingTracker] = None,
         loop_detector: Optional[LoopDetector] = None,
         preference_selector: Optional[PreferenceSelector] = None,
+        recommendation_registry: Optional[RecommendationRegistry] = None,
+        tool_budget: Optional[ToolBudgetTracker] = None,
+        case_store: Optional[ShoppingCaseStore] = None,
     ) -> None:
         self._settings = settings
+        self._tool_budget = tool_budget
+        self._case_store = case_store
         self._search_factory = search_factory     # 检索类工具工厂（含 product_search_tool）
         self._trade_factory = trade_factory       # 交易类工具工厂（默认不启用）
         self._bus = bus                           # 工具内部要用它发 tool.invoke / tool.result
@@ -85,6 +96,8 @@ class MainAgentFactory:
         self._throttle = throttle                 # 网关配额/限速
         # 与 orchestrator 共用同一个 selector，保证主/子 Agent 的偏好选取口径一致
         self._preference_selector = preference_selector or PreferenceSelector()
+        # 本轮召回候选登记表：product_search 写入、recommend_products 读取
+        self._recommendation_registry = recommendation_registry or RecommendationRegistry()
         # 护栏判定器按会话累积状态，须跨 Agent 实例共享（与熔断注册表同理）
         self._sequencing = sequencing or SequencingTracker()
         self._loop_detector = loop_detector or LoopDetector(
@@ -98,6 +111,9 @@ class MainAgentFactory:
         再进超时与熔断保护；这样被硬拒的调用不会白白占用一次熔断名额。
         """
         chain: list = []
+        # 最外层：每轮工具预算 + 参数级去重（子 Agent 内调用记在同一会话账上）
+        if self._tool_budget is not None and self._settings.tool_budget_enabled:
+            chain.append(ToolBudgetMiddleware(self._tool_budget, self._bus))
         if self._settings.harness_enabled:
             # 外：顺序断言 / 循环检测 / schema 校验 / L3 注入过滤
             chain.append(
@@ -158,6 +174,12 @@ class MainAgentFactory:
                 build_forget_preference_tool(self._preference_store, self._bus),
                 middlewares=self._resilience(),
             ),
+            # 6. 最终推荐商品卡提交（服务端只认这里选定的 goods_ids，保证卡片与文案一致）
+            FunctionTool(
+                build_recommend_products_tool(self._recommendation_registry, self._bus),
+                is_read_only=True,
+                middlewares=self._resilience(),
+            ),
         ]
 
         # allow_business_tools：按白名单裁剪权限（只放行业务相关工具，杜绝误调内部工具）
@@ -184,16 +206,84 @@ class SessionRegistry:
     """按 shopping_session_id 缓存 MainAgent 实例，支撑多轮对话；
     AgentState 经 SessionStore 端口落盘（SQLite 或文件），服务重启后恢复。"""
 
-    def __init__(self, main_factory: MainAgentFactory, session_store: SessionStore) -> None:
+    def __init__(
+        self,
+        main_factory: MainAgentFactory,
+        session_store: SessionStore,
+        max_sessions: int = 200,
+        idle_ttl_seconds: float = 1800.0,
+    ) -> None:
         self._main_factory = main_factory
         self._session_store = session_store
         self._agents: dict[str, Agent] = {}  # 进程内缓存：同一会话复用同一 Agent（含上下文）
+        # 每个会话当前已落盘的快照版本，用于乐观锁写回（多进程同会话并发保护）
+        self._versions: dict[str, int] = {}
+        self._max_sessions = max(1, max_sessions)
+        self._idle_ttl_seconds = max(0.0, idle_ttl_seconds)
+        self._last_access: dict[str, float] = {}
+        self._evict_hooks: list[Callable[[str], None]] = []
+
+    def add_evict_hook(self, hook: Callable[[str], None]) -> None:
+        self._evict_hooks.append(hook)
+
+    @property
+    def active_session_count(self) -> int:
+        return len(self._agents)
+
+    def _touch(self, shopping_session_id: str) -> None:
+        now = time.monotonic()
+        self._last_access[shopping_session_id] = now
+        if shopping_session_id in self._agents:
+            # dict 保序：pop+重新插入相当于 LRU move_to_end
+            agent = self._agents.pop(shopping_session_id)
+            self._agents[shopping_session_id] = agent
+
+    def _drop_session(self, shopping_session_id: str) -> None:
+        self._agents.pop(shopping_session_id, None)
+        self._versions.pop(shopping_session_id, None)
+        self._last_access.pop(shopping_session_id, None)
+        for hook in self._evict_hooks:
+            try:
+                hook(shopping_session_id)
+            except Exception as err:  # noqa: BLE001 —— 清理 hook 失败不影响主链路
+                logger.warning("会话淘汰清理回调失败：%s（%s）", shopping_session_id, err)
+
+    async def _evict_if_needed(self, protected_session_id: str) -> None:
+        """按空闲 TTL 与容量 LRU 淘汰会话：先落盘再删内存与关联状态，防内存泄漏。"""
+        now = time.monotonic()
+        expired = [
+            sid for sid, last in self._last_access.items()
+            if sid != protected_session_id
+            and self._idle_ttl_seconds > 0
+            and now - last > self._idle_ttl_seconds
+        ]
+        for sid in expired:
+            await self.persist(sid)
+            self._drop_session(sid)
+        while len(self._agents) >= self._max_sessions:
+            oldest = next(
+                (sid for sid in self._agents if sid != protected_session_id),
+                None,
+            )
+            if oldest is None:
+                break
+            await self.persist(oldest)
+            self._drop_session(oldest)
 
     async def get_or_create(self, shopping_session_id: str) -> Agent:
         """取会话 Agent：缓存命中直接返回；否则先尝试恢复磁盘状态，再新建并缓存。"""
+        if shopping_session_id in self._agents:
+            now = time.monotonic()
+            last = self._last_access.get(shopping_session_id, now)
+            if self._idle_ttl_seconds > 0 and now - last > self._idle_ttl_seconds:
+                # 空闲过久：内存实例淘汰，从持久化快照重建最新上下文
+                self._drop_session(shopping_session_id)
+        await self._evict_if_needed(shopping_session_id)
         if shopping_session_id not in self._agents:
-            restored_state = await self._try_restore(shopping_session_id)
+            restored_state, version = await self._try_restore_with_version(shopping_session_id)
+            self._versions[shopping_session_id] = version
             self._agents[shopping_session_id] = self._main_factory.build(restored_state)
+        self._touch(shopping_session_id)
         return self._agents[shopping_session_id]
 
     async def persist(self, shopping_session_id: str) -> None:
@@ -201,25 +291,61 @@ class SessionRegistry:
         agent = self._agents.get(shopping_session_id)
         if agent is None:
             return
+        self._touch(shopping_session_id)
+        version = self._versions.get(shopping_session_id, 0)
         try:
             # model_dump_json：把整个 AgentState（context/summary/tasks_context…）序列化
-            await self._session_store.save(shopping_session_id, agent.state.model_dump_json())
+            ok = await self._session_store.save(
+                shopping_session_id,
+                agent.state.model_dump_json(),
+                expected_version=version,
+            )
+            if ok is False:
+                # 乐观锁冲突：另一个进程已写入更新版本。不强行覆盖，改为用库里的
+                # 最新快照重建本地 Agent，下一轮基于最新版本继续（避免下一轮拿着
+                # 已刷新的 version 把陈旧本地上下文再次覆盖到先写者之上）。
+                raw, latest_version = await self._session_store.load_with_version(shopping_session_id)
+                self._versions[shopping_session_id] = latest_version
+                logger.warning(
+                    "会话状态落盘版本冲突，已跳过本次覆盖并重载最新快照：%s（expected=%s, latest=%s）",
+                    shopping_session_id,
+                    version,
+                    latest_version,
+                )
+                if raw:
+                    try:
+                        state = AgentState.model_validate_json(raw)
+                        self._agents[shopping_session_id] = self._main_factory.build(state)
+                    except Exception as reload_err:  # noqa: BLE001 —— 重载失败保留本地实例
+                        logger.warning(
+                            "冲突后重载会话快照失败，保留本地实例：%s（%s）",
+                            shopping_session_id,
+                            reload_err,
+                        )
+            else:
+                self._versions[shopping_session_id] = version + 1
         except Exception as err:  # noqa: BLE001
             logger.warning("会话状态落盘失败：%s（%s）", shopping_session_id, err)
 
     async def _try_restore(self, shopping_session_id: str) -> Optional[AgentState]:
+        state, _ = await self._try_restore_with_version(shopping_session_id)
+        return state
+
+    async def _try_restore_with_version(
+        self, shopping_session_id: str,
+    ) -> tuple[Optional[AgentState], int]:
         """三级容错：读失败 → 新会话；无快照 → 新会话；快照损坏 → 新会话。绝不阻断对话。"""
         try:
-            raw = await self._session_store.load(shopping_session_id)
+            raw, version = await self._session_store.load_with_version(shopping_session_id)
         except Exception as err:  # noqa: BLE001 —— 存储不可用时按新会话继续，不阻断对话
             logger.warning("会话状态读取失败，按新会话处理：%s（%s）", shopping_session_id, err)
-            return None
+            return None, 0
         if raw is None:
-            return None
+            return None, version
         try:
             state = AgentState.model_validate_json(raw)
             logger.info("会话状态已恢复：%s（%d 条上下文）", shopping_session_id, len(state.context))
-            return state
+            return state, version
         except Exception as err:  # noqa: BLE001 —— 快照损坏按新会话处理
             logger.warning("会话状态恢复失败，按新会话处理：%s（%s）", shopping_session_id, err)
-            return None
+            return None, version

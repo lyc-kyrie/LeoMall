@@ -56,6 +56,11 @@ class ConversationStore(ABC):
     async def append_turn(self, turn: ConversationTurn) -> None:
         """追加一轮问答。"""
 
+    async def append_turns(self, turns: list[ConversationTurn]) -> None:
+        """批量追加同一轮的多条消息（默认逐条写，SQL 实现会覆盖为单事务）。"""
+        for turn in turns:
+            await self.append_turn(turn)
+
     @abstractmethod
     async def append_events(self, events: list[ConversationEventRecord]) -> None:
         """批量追加过程事件（一轮结束后一次性写，减少往返）。"""

@@ -26,6 +26,9 @@ class ProductSearchSpec:
     price_min_major: Optional[float] = None
     is_new: Optional[bool] = None
     is_hot: Optional[bool] = None
+    # 买家 dislike 黑名单关键词（来自长期偏好）：命中的商品在检索阶段直接过滤，
+    # 不再依赖模型自己遵守提示词
+    exclude_terms: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.normalized_query or not self.normalized_query.strip():

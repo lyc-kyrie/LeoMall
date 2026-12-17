@@ -33,18 +33,23 @@ from typing import Any
 
 TradeEventType = str
 
+# 单订阅者事件队列上限：足够容纳一轮流式 token，同时防止慢消费者无限堆积
+_EVENT_QUEUE_MAXSIZE = 512
+
 # 白名单：拼错事件名会立刻 ValueError，避免「事件发了但没人接」这类静默 bug
 EVENT_TYPES = (
     "agent.dispatch",
     "tool.invoke",
     "tool.result",
     "token.delta",
+    "stream.reset",
     "plan.update",
     "context.compressed",
     "model.fallback",
     "cache.hit",
     "task.queued",
     "task.started",
+    "fact_guard.violated",
     "final.result",
     "error",
 )
@@ -102,7 +107,7 @@ class TradeEventBus:
         """订阅某个会话的事件。**每个订阅者拿一个独立队列**，所以互不影响：
         例如 orchestrator 的 trace 队列与 server.py 的 SSE 队列可以同时存在。
         """
-        queue: asyncio.Queue = asyncio.Queue()
+        queue: asyncio.Queue = asyncio.Queue(maxsize=_EVENT_QUEUE_MAXSIZE)
         self._subscribers.setdefault(shopping_session_id, []).append(queue)
         return queue
 
@@ -118,8 +123,19 @@ class TradeEventBus:
     def deliver_local(self, event: TradeEvent) -> None:
         """只投递给本进程订阅者（背板收到远端事件后走这里，避免回环广播）。"""
         for queue in self._subscribers.get(event.shopping_session_id, []):
-            # put_nowait：队列无界，不会阻塞发布方（慢消费者只会吃内存，不做背压）
-            queue.put_nowait(event)
+            # 有界队列背压：消费者卡死时丢最旧事件（通常是过期 token.delta），
+            # 保留最新状态/最终结果，避免慢消费者把进程内存吃爆。
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    queue.put_nowait(event)
+                except asyncio.QueueFull:
+                    pass
 
     def publish(self, shopping_session_id: str, event_type: TradeEventType, payload: Any) -> None:
         """发布事件：先本地投递，再（可选）跨进程广播。

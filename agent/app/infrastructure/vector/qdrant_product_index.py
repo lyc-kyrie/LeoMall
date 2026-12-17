@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 
 from qdrant_client import AsyncQdrantClient
-from qdrant_client.models import Distance, PointStruct, VectorParams
+from qdrant_client.models import Distance, PointIdsList, PointStruct, VectorParams
 
 from app.domain.catalog.ports.retrieval_ports import ProductVectorIndex, VectorHit
 from app.domain.catalog.product import Product
@@ -68,6 +68,46 @@ class QdrantProductIndex(ProductVectorIndex):
             for point in result.points
             if point.payload and "product_id" in point.payload
         ]
+
+    async def list_product_ids(self) -> list[str]:
+        """滚动读取全量点 payload 里的 product_id（集合不存在/为空返回空列表）。"""
+        ids: list[str] = []
+        try:
+            if not await self._client.collection_exists(self._collection):
+                return ids
+        except Exception:  # noqa: BLE001
+            return ids
+        offset = None
+        while True:
+            records, next_offset = await self._client.scroll(
+                collection_name=self._collection,
+                limit=256,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            for point in records:
+                payload = point.payload or {}
+                product_id = payload.get("product_id")
+                if product_id is not None:
+                    ids.append(str(product_id))
+            if next_offset is None:
+                break
+            offset = next_offset
+        return ids
+
+    async def delete_products(self, product_ids: list[str]) -> None:
+        if not product_ids:
+            return
+        try:
+            if not await self._client.collection_exists(self._collection):
+                return
+        except Exception:  # noqa: BLE001
+            return
+        await self._client.delete(
+            collection_name=self._collection,
+            points_selector=PointIdsList(points=[_point_id(pid) for pid in product_ids]),
+        )
 
     async def close(self) -> None:
         await self._client.close()

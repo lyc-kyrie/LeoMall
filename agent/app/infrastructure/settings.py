@@ -67,6 +67,7 @@ class Settings:
     # 这组给默认值：前面几期每次扩字段都会打断测试里手工构造的 Settings，
     # 新增可选配置一律带默认值，避免同样的修改成本反复发生。
     llm_fallback_model: str = ""  # 空 = 不回退，重试用尽直接报错
+    llm_lite_model: str = ""  # 空 = 预算 lite/minimal 档仍用主模型
     llm_max_concurrency: int = 2  # 同时在飞的模型请求上限
     llm_min_interval_seconds: float = 1.0  # 相邻请求起跑最小间隔，治速率爬升过快
     llm_max_retries: int = 2  # 瞬时故障重试次数（指数退避）
@@ -98,6 +99,12 @@ class Settings:
     preference_subagent_inject: bool = True  # 给检索子 Agent 注入偏好（纯本地拼装，零成本）
     queue_priority_enabled: bool = True  # 双队列优先级（无 Redis 时自动无效）
     queue_large_request_turns: int = 30  # 对话轮数 >= 此值走大请求队列
+    # ---- 2026-12-17：KamaAgenticRAG 借鉴护栏 ----
+    # 提交前事实核对（纯文本、零模型调用；默认开）
+    fact_guard_enabled: bool = True
+    # 每轮工具调用预算 + 参数级去重（与子 Agent 共用一份账）
+    tool_budget_enabled: bool = True
+    tool_budget_per_turn: int = 6
     # ---- leomall 集成（新增项一律带默认值，避免打断测试里手工构造的 Settings）----
     catalog_snapshot_path: Path = PROJECT_ROOT / "data" / "leomall_catalog.json"
     # P2-11：商品快照定时热加载间隔（秒），0 = 关闭。改价/上下架后重跑导出脚本，
@@ -107,6 +114,8 @@ class Settings:
     host: str = "127.0.0.1"  # 只监听回环，Java BFF 走内网调用
     local_fallback: bool = False  # 无 LLM 密钥时用确定性关键词推荐，保证链路可跑通
     enable_trade_tools: bool = False  # 关闭跨境订单工具，下单统一走 leomall 原生流程
+    # 对话原文/事件/会话快照的保留天数（SQL 持久化生效；<=0 表示不自动清理）
+    conversation_retention_days: int = 30
 
 
 def load_settings() -> Settings:
@@ -160,6 +169,7 @@ def load_settings() -> Settings:
         # 实测 qwen3.7-plus 配额池极紧（单发一条也可能 429），默认配上备用模型保底，
         # 重试用尽后自动回退并发 model.fallback 事件，不静默降级
         llm_fallback_model=os.getenv("LLM_FALLBACK_MODEL", "deepseek-v4.1-flash-1017"),
+        llm_lite_model=os.getenv("LLM_LITE_MODEL", ""),
         # 默认 2 而不是 1：三期真并行 fork 实测 1.84x 加速，设 1 会把并行收益完全抹掉
         llm_max_concurrency=int(os.getenv("LLM_MAX_CONCURRENCY", "2")),
         llm_min_interval_seconds=float(os.getenv("LLM_MIN_INTERVAL_SECONDS", "1.0")),
@@ -190,6 +200,10 @@ def load_settings() -> Settings:
         not in ("0", "false", "False"),
         queue_priority_enabled=os.getenv("QUEUE_PRIORITY_ENABLED", "1") not in ("0", "false", "False"),
         queue_large_request_turns=int(os.getenv("QUEUE_LARGE_REQUEST_TURNS", "30")),
+        # ---- 2026-12-17：KamaAgenticRAG 借鉴护栏 ----
+        fact_guard_enabled=os.getenv("FACT_GUARD_ENABLED", "1") not in ("0", "false", "False"),
+        tool_budget_enabled=os.getenv("TOOL_BUDGET_ENABLED", "1") not in ("0", "false", "False"),
+        tool_budget_per_turn=int(os.getenv("TOOL_BUDGET_PER_TURN", "6")),
         # ---- leomall 集成 ----
         catalog_snapshot_path=Path(
             os.getenv("LEOMALL_CATALOG_PATH", str(data_dir / "leomall_catalog.json")),
@@ -199,4 +213,5 @@ def load_settings() -> Settings:
         host=os.getenv("HOST", "127.0.0.1"),
         local_fallback=local_fallback,
         enable_trade_tools=os.getenv("ENABLE_TRADE_TOOLS", "0") not in ("0", "false", "False"),
+        conversation_retention_days=int(os.getenv("CONVERSATION_RETENTION_DAYS", "30")),
     )

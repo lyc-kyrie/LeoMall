@@ -18,17 +18,21 @@ class HttpReranker(Reranker):
         self._base_url = settings.reranker_base_url.rstrip("/")
         self._model = settings.reranker_model
         self._timeout = timeout_seconds
+        # 复用长连接客户端：避免每次 rerank 都新建 TCP/TLS 连接
+        self._client = httpx.AsyncClient(timeout=self._timeout)
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
 
     async def rerank(self, query: str, documents: list[str]) -> list[float]:
         if not documents:
             return []
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            response = await client.post(
-                f"{self._base_url}/rerank",
-                json={"model": self._model, "query": query, "documents": documents},
-            )
-            response.raise_for_status()
-            body = response.json()
+        response = await self._client.post(
+            f"{self._base_url}/rerank",
+            json={"model": self._model, "query": query, "documents": documents},
+        )
+        response.raise_for_status()
+        body = response.json()
         # 兼容 {results:[{index, relevance_score}]} 协议（Jina/TEI/vLLM rerank 通用形态）
         results = body.get("results")
         if not isinstance(results, list) or len(results) != len(documents):

@@ -89,6 +89,14 @@ class CatalogSearchUseCase:
         self._vector_index = vector_index
         self._reranker = reranker
 
+    async def list_categories(self) -> dict[int, str]:
+        """目录快照里的类目映射 {category_id: category_name}（供工具参数封闭取值校验用）。"""
+        categories: dict[int, str] = {}
+        for product in await self._product_repo.list_all():
+            if product.category_id and product.category_name:
+                categories.setdefault(int(product.category_id), product.category_name)
+        return categories
+
     async def execute(self, spec: ProductSearchSpec) -> dict:
         """执行两阶段召回 + 硬约束过滤，返回可直接下发的结果字典。"""
         scored: list[tuple[float, Product]] = []   # (分数, 商品) 列表
@@ -121,13 +129,43 @@ class CatalogSearchUseCase:
         # ---- 硬约束过滤 + top_k 截断（硬约束走结构化过滤，不交给模型）----
         filtered: list[tuple[float, Product]] = []
         filtered_out: list[dict] = []
+        rejected_seen: set[str] = set()
         for score, product in scored:
             reason = self._reject_reason(product, spec)
             if reason is None:
                 filtered.append((score, product))
-            elif len(filtered_out) < _FILTERED_OUT_LIMIT:
+            elif (
+                product.product_id not in rejected_seen
+                and len(filtered_out) < _FILTERED_OUT_LIMIT
+            ):
                 # 只保留前 3 条被拒摘要：足够让模型解释「有货但超预算」
+                rejected_seen.add(product.product_id)
                 filtered_out.append(self._to_rejected(product, reason))
+
+        # 召回前置过滤后候选不足 top_k：用关键词召回补齐（避免向量 Top20 被硬约束/偏好
+        # 筛掉后直接返回空，而库里其实还有符合约束的商品）；不改 recall_strategy 语义。
+        if len(filtered) < spec.top_k and recall_strategy != "keyword_2gram":
+            try:
+                extra = await self._keyword_recall(spec)
+            except Exception as err:  # noqa: BLE001 —— 补齐失败不影响已有候选
+                logger.warning("关键词补齐召回失败，沿用现有候选：%s", err)
+                extra = []
+            seen_ids = {product.product_id for _, product in filtered}
+            for score, product in extra:
+                if len(filtered) >= spec.top_k:
+                    break
+                if product.product_id in seen_ids:
+                    continue
+                reason = self._reject_reason(product, spec)
+                if reason is None:
+                    filtered.append((score, product))
+                    seen_ids.add(product.product_id)
+                elif (
+                    product.product_id not in rejected_seen
+                    and len(filtered_out) < _FILTERED_OUT_LIMIT
+                ):
+                    rejected_seen.add(product.product_id)
+                    filtered_out.append(self._to_rejected(product, reason))
 
         hits = [self._to_card(score, product) for score, product in filtered[: spec.top_k]]
         result = {
@@ -148,6 +186,10 @@ class CatalogSearchUseCase:
         """
         if not product.is_on_sale:
             return "off_sale"                                          # 已下架
+        if spec.exclude_terms:
+            haystack = product.searchable_text().lower()
+            if any(term.lower() in haystack for term in spec.exclude_terms):
+                return "preference_dislike"                            # 命中买家长期忌口黑名单
         if spec.category_id is not None and product.category_id != spec.category_id:
             return "category_mismatch"                                 # 类目不符
         if spec.price_max_major is not None and product.retail_price > spec.price_max_major:
@@ -180,7 +222,9 @@ class CatalogSearchUseCase:
         向量库只存 id + 向量，商品详情始终以 Repository 为准（避免两份数据漂移）。
         """
         embedding = await self._embedder.embed(spec.normalized_query)
-        vector_hits = await self._vector_index.search(embedding, top_n=_RECALL_TOP_N)
+        # 动态召回数：top_k 越大需要越多候选给硬约束过滤留余量（20 起步，上限 100）
+        recall_top_n = max(_RECALL_TOP_N, min(100, int(spec.top_k) * 5))
+        vector_hits = await self._vector_index.search(embedding, top_n=recall_top_n)
         products = await self._product_repo.find_by_ids([hit.product_id for hit in vector_hits])
         by_id = {product.product_id: product for product in products}
         # 用 by_id[...] 取值时先判存在（if hit.product_id in by_id），防止索引里有已删除商品

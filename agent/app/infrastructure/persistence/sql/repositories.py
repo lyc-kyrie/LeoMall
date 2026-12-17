@@ -23,7 +23,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import delete, event, func, select
+from sqlalchemy import delete, event, func, inspect, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
@@ -83,9 +83,35 @@ def create_engine(database_url: str) -> AsyncEngine:
 
 
 async def bootstrap_schema(engine: AsyncEngine) -> None:
-    """幂等建表。生产环境应改用 Alembic 迁移。"""
+    """幂等建表 + 轻量列迁移。生产环境应改用 Alembic 迁移。"""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
+        def _migrate(sync_conn) -> None:  # noqa: ANN001
+            inspector = inspect(sync_conn)
+            if not inspector.has_table("agent_session_states"):
+                return
+            columns = {col["name"] for col in inspector.get_columns("agent_session_states")}
+            if "version" not in columns:
+                sync_conn.execute(
+                    text(
+                        "ALTER TABLE agent_session_states "
+                        "ADD COLUMN version INTEGER NOT NULL DEFAULT 0",
+                    ),
+                )
+            if sync_conn.dialect.name == "sqlite":
+                # 旧库补唯一索引；若历史数据已有重复 turn_index 则跳过并保留现状
+                try:
+                    sync_conn.execute(
+                        text(
+                            "CREATE UNIQUE INDEX IF NOT EXISTS uq_msg_session_turn "
+                            "ON conversation_messages (session_id, turn_index)",
+                        ),
+                    )
+                except Exception as err:  # noqa: BLE001
+                    logger.warning("会话消息唯一索引创建失败（历史重复数据？）：%s", err)
+
+        await conn.run_sync(_migrate)
     logger.info("数据库表结构已就绪（%s）", engine.url.get_backend_name())
 
 
@@ -93,15 +119,57 @@ class SqlSessionStore(SessionStore):
     def __init__(self, engine: AsyncEngine) -> None:
         self._session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
-    async def save(self, session_id: str, state_json: str) -> None:
+    async def save(
+        self,
+        session_id: str,
+        state_json: str,
+        expected_version: Optional[int] = None,
+    ) -> bool:
+        if expected_version is None:
+            async with self._session_factory() as db:
+                await db.merge(AgentSessionStateRow(session_id=session_id, state_json=state_json))
+                await db.commit()
+            return True
         async with self._session_factory() as db:
-            await db.merge(AgentSessionStateRow(session_id=session_id, state_json=state_json))
+            row = await db.get(AgentSessionStateRow, session_id)
+            if row is None:
+                if expected_version != 0:
+                    return False
+                db.add(
+                    AgentSessionStateRow(
+                        session_id=session_id, state_json=state_json, version=1,
+                    ),
+                )
+                try:
+                    await db.commit()
+                    return True
+                except IntegrityError:
+                    await db.rollback()
+                    return False
+            if row.version != expected_version:
+                return False
+            result = await db.execute(
+                update(AgentSessionStateRow)
+                .where(
+                    AgentSessionStateRow.session_id == session_id,
+                    AgentSessionStateRow.version == expected_version,
+                )
+                .values(state_json=state_json, version=expected_version + 1),
+            )
             await db.commit()
+            return result.rowcount == 1
 
     async def load(self, session_id: str) -> Optional[str]:
         async with self._session_factory() as db:
             row = await db.get(AgentSessionStateRow, session_id)
             return row.state_json if row else None
+
+    async def load_with_version(self, session_id: str) -> tuple[Optional[str], int]:
+        async with self._session_factory() as db:
+            row = await db.get(AgentSessionStateRow, session_id)
+            if row is None:
+                return None, 0
+            return row.state_json, int(row.version or 0)
 
 
 class SqlConversationStore(ConversationStore):
@@ -117,29 +185,81 @@ class SqlConversationStore(ConversationStore):
                         session_id=session_id, buyer_id=buyer_id, locale=locale, currency=currency,
                     ),
                 )
-            else:
-                existing.last_active_at = datetime.now(timezone.utc)
+                try:
+                    await db.commit()
+                    return
+                except IntegrityError:
+                    # 并发首建：另一个请求先插入了，回滚后转为更新活跃时间
+                    await db.rollback()
+            await db.execute(
+                update(ConversationSessionRow)
+                .where(ConversationSessionRow.session_id == session_id)
+                .values(last_active_at=datetime.now(timezone.utc)),
+            )
             await db.commit()
 
     async def append_turn(self, turn: ConversationTurn) -> None:
+        await self.append_turns([turn])
+
+    async def append_turns(self, turns: list[ConversationTurn]) -> None:
+        """同一轮的多条消息在单事务内按同一 max(turn_index) 连续编号。
+
+        并发同会话可能撞唯一约束：捕获 IntegrityError 后重试，避免半截写入。
+        """
+        if not turns:
+            return
+        for attempt in range(3):
+            async with self._session_factory() as db:
+                max_index = await db.scalar(
+                    select(func.max(ConversationMessageRow.turn_index)).where(
+                        ConversationMessageRow.session_id == turns[0].session_id,
+                    ),
+                )
+                base = max_index or 0
+                db.add_all(
+                    [
+                        ConversationMessageRow(
+                            session_id=turn.session_id,
+                            turn_index=base + offset,
+                            buyer_id=turn.buyer_id,
+                            role=turn.role,
+                            content=turn.content,
+                            model=turn.model,
+                            latency_ms=turn.latency_ms,
+                        )
+                        for offset, turn in enumerate(turns, start=1)
+                    ],
+                )
+                try:
+                    await db.commit()
+                    return
+                except IntegrityError:
+                    await db.rollback()
+                    if attempt == 2:
+                        raise
+
+    async def purge_before(self, cutoff: datetime) -> dict[str, int]:
+        """清理最后活跃时间早于 cutoff 的会话及关联数据（对话原文/事件/Agent 快照）。
+
+        用于 PII 保留期治理：cutoff 建议使用 naive UTC（与 SQLite server_default 一致）。
+        """
         async with self._session_factory() as db:
-            max_index = await db.scalar(
-                select(func.max(ConversationMessageRow.turn_index)).where(
-                    ConversationMessageRow.session_id == turn.session_id,
-                ),
+            old_sessions = select(ConversationSessionRow.session_id).where(
+                ConversationSessionRow.last_active_at < cutoff,
             )
-            db.add(
-                ConversationMessageRow(
-                    session_id=turn.session_id,
-                    turn_index=(max_index or 0) + 1,
-                    buyer_id=turn.buyer_id,
-                    role=turn.role,
-                    content=turn.content,
-                    model=turn.model,
-                    latency_ms=turn.latency_ms,
-                ),
-            )
+            counts: dict[str, int] = {}
+            for name, model in (
+                ("conversation_messages", ConversationMessageRow),
+                ("conversation_events", ConversationEventRow),
+                ("agent_session_states", AgentSessionStateRow),
+                ("conversation_sessions", ConversationSessionRow),
+            ):
+                result = await db.execute(
+                    delete(model).where(model.session_id.in_(old_sessions)),
+                )
+                counts[name] = int(result.rowcount or 0)
             await db.commit()
+            return counts
 
     async def append_events(self, events: list[ConversationEventRecord]) -> None:
         if not events:

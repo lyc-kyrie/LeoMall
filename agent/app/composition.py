@@ -24,11 +24,15 @@ from typing import Any, Optional
 
 from app.application.agents.main_agent import MainAgentFactory, SessionRegistry
 from app.application.agents.orchestrator import MainAgentOrchestrator
+from app.application.agents.recommendation_registry import RecommendationRegistry
 from app.application.agents.search_agent import SearchAgentFactory
+from app.application.agents.session_locks import SessionLockRegistry
 from app.application.agents.trade_agent import TradeAgentFactory
 from app.application.harness.assertions import SequencingTracker
 from app.application.harness.drift_detector import DriftDetector
 from app.application.harness.loop_detector import LoopDetector
+from app.application.harness.tool_budget import ToolBudgetTracker
+from app.application.memory.constraint_extractor import ConstraintExtractor
 from app.application.memory.preference_selector import PreferenceSelector
 from app.application.usecases.catalog_search import CatalogSearchUseCase
 from app.application.usecases.order_usecases import (
@@ -37,11 +41,13 @@ from app.application.usecases.order_usecases import (
     QueryOrderUseCase,
 )
 from app.domain.queue.ports.task_queue import TaskQueue
+from app.domain.catalog.shopping_case import ShoppingCaseStore
 from app.infrastructure.cache.cached_embedding_client import CachedEmbeddingClient
 from app.infrastructure.cache.redis_cache import RedisCache
 from app.infrastructure.cache.semantic_cache import SemanticCache
 from app.infrastructure.embedding.openai_embedding_client import OpenAIEmbeddingClient
 from app.infrastructure.eventbus import TradeEventBus
+from app.infrastructure.llm import create_chat_model
 from app.infrastructure.persistence.in_memory_repositories import InMemoryOrderRepository
 from app.infrastructure.persistence.leomall_catalog import LeomallProductRepository
 from app.infrastructure.persistence.json_file_stores import (
@@ -64,14 +70,18 @@ from app.infrastructure.queue.redis_stream_queue import (
 from app.infrastructure.rag.category_knowledge import (
     bootstrap_category_knowledge,
     build_category_knowledge_base,
+    knowledge_fingerprint,
 )
 from app.infrastructure.rerank.http_reranker import HttpReranker
 from app.infrastructure.resilience import CircuitBreakerRegistry
 from app.infrastructure.settings import Settings, load_settings
 from app.infrastructure.shared_breaker import SharedCircuitBreakerRegistry
-from app.infrastructure.throttle import GatewayThrottle
+from app.infrastructure.throttle import GatewayThrottle, RedisGatewayThrottle
 from app.infrastructure.tracing import setup_tracing
-from app.infrastructure.vector.index_bootstrap import bootstrap_product_index
+from app.infrastructure.vector.index_bootstrap import (
+    ProductIndexSynchronizer,
+    bootstrap_product_index,
+)
 from app.infrastructure.vector.qdrant_product_index import QdrantProductIndex
 
 logger = logging.getLogger(__name__)
@@ -89,6 +99,43 @@ def _prompt_fingerprint() -> str:
         return hashlib.sha256(path.read_bytes()).hexdigest()[:8]
     except OSError:
         return "noprompt"
+
+
+def _response_text(response: Any) -> str:
+    if isinstance(response, str):
+        return response
+    content = getattr(response, "content", None)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                parts.append(str(item.get("text") or ""))
+            else:
+                parts.append(str(getattr(item, "text", "") or ""))
+        return "".join(parts)
+    return str(getattr(response, "text", "") or "")
+
+
+def _build_drift_judge(settings: Settings, throttle: Any, bus: TradeEventBus):
+    """漂移检测的可选 LLM 终审：仅在纯计算信号未命中且到达检测轮次时调用。"""
+    from agentscope.message import UserMsg
+
+    judge_model = create_chat_model(settings, stream=False, throttle=throttle, bus=bus)
+
+    async def judge(original_query: str, actions: str) -> str:
+        prompt = (
+            "你是电商导购 Agent 的行为审计员。判断下面的动作轨迹是否已经偏离买家原始诉求。\n"
+            f"原始诉求：{original_query}\n"
+            f"最近动作：\n{actions}\n"
+            "如果仍然围绕原始诉求，只回复：正常。"
+            "如果明显跑偏，用一句话说明原因（不超过 60 字）。"
+        )
+        response = await judge_model([UserMsg("drift_judge", prompt)])
+        return _response_text(response).strip()[:120] or "正常"
+
+    return judge
 
 
 @dataclass
@@ -109,6 +156,9 @@ class Container:
     vector_index: QdrantProductIndex
     knowledge_base: Any
     db_engine: Any
+    index_sync: Optional[ProductIndexSynchronizer] = None
+    preference_store: Any = None
+    kb_version: str = ""
 
     async def startup(self) -> None:
         """建表 / 建向量库 / 建知识库。任一失败只告警，对应能力降级但服务可用。"""
@@ -125,7 +175,10 @@ class Container:
         # 本地确定性推荐模式没有 embedding 服务，直接走关键词召回，
         # 不尝试建向量库（否则每轮都会打一条无意义的降级告警）
         if not self.settings.local_fallback:
-            await bootstrap_product_index(self.product_repo, self.embedder, self.vector_index)
+            if self.index_sync is not None:
+                await self.index_sync.sync()
+            else:
+                await bootstrap_product_index(self.product_repo, self.embedder, self.vector_index)
             if self.knowledge_base is not None:
                 await bootstrap_category_knowledge(self.knowledge_base)
 
@@ -158,6 +211,8 @@ async def build_container() -> Container:
         if cache.enabled
         else raw_embedder
     )
+    # 品类知识内容指纹：集合名与语义缓存失效都按它版本化（改 knowledge/*.md 即生效）
+    kb_version = knowledge_fingerprint()
     semantic_cache = SemanticCache(
         cache,
         embedder,
@@ -165,6 +220,10 @@ async def build_container() -> Container:
         enabled=settings.semantic_cache_enabled,
         # 模型名 + 提示词指纹入 key：改 prompt 或换模型后旧回复自动失效
         namespace=f"{settings.llm_model}:{_prompt_fingerprint()}",
+        # 商品快照版本也入 key：改价/上下架后旧缓存里的文本与商品卡必须失效
+        catalog_version_provider=lambda: product_repo.version,
+        # 品类知识库版本也入 key：知识口径更新后旧回复必须失效
+        kb_version_provider=lambda: kb_version,
     )
     # 无 LLM/Embedding 密钥时不构造品类知识库：AgentScope 的 OpenAIEmbeddingModel
     # 在 api_key 为空时会直接抛 OpenAIError，导致整个服务起不来。
@@ -214,17 +273,38 @@ async def build_container() -> Container:
             failure_threshold=settings.tool_failure_threshold,
             reset_seconds=settings.tool_circuit_reset_seconds,
         )
-    # 全进程唯一的网关配额闸门：三个 Agent 工厂共用，否则各限一份等于没限
-    throttle = GatewayThrottle(
-        max_concurrency=settings.llm_max_concurrency,
-        min_interval_seconds=settings.llm_min_interval_seconds,
-    )
+    # 全进程唯一的网关配额闸门：三个 Agent 工厂共用，否则各限一份等于没限。
+    # Redis 可用时用分布式租约/滑窗（多实例共享配额）；否则退回进程内实现。
+    if cache.enabled:
+        throttle: Any = RedisGatewayThrottle(
+            cache,
+            max_concurrency=settings.llm_max_concurrency,
+            min_interval_seconds=settings.llm_min_interval_seconds,
+        )
+        logger.info("LLM 网关配额闸门：Redis 分布式限流")
+    else:
+        throttle = GatewayThrottle(
+            max_concurrency=settings.llm_max_concurrency,
+            min_interval_seconds=settings.llm_min_interval_seconds,
+        )
     # 护栏判定器同样全进程唯一：按会话累积状态，需跨 Agent 实例与轮次共享
     sequencing_tracker = SequencingTracker()
     loop_detector = LoopDetector(repeat_threshold=settings.loop_repeat_threshold)
+    # 每轮工具预算 + 参数级去重：主/子 Agent 与编排层共用同一实例
+    tool_budget = ToolBudgetTracker(max_calls_per_turn=settings.tool_budget_per_turn)
+    # 会话级购物约束状态：编排层写入、product_search_tool 读取（缺省槽位继承）
+    case_store = ShoppingCaseStore()
     # 漂移检测默认关：它会改变模型行为（并可选地额外调轻量模型），
     # 必须是显式开启的选择；关时注入 None，主链路零开销
-    drift_detector = DriftDetector() if settings.drift_detect_enabled else None
+    drift_detector = None
+    if settings.drift_detect_enabled:
+        drift_detector = DriftDetector(
+            judge=(
+                _build_drift_judge(settings, throttle, bus)
+                if not settings.local_fallback
+                else None
+            ),
+        )
 
     # ==================== 2) Application ====================
     # 检索用例：local_fallback 时不传 embedder/vector_index → 天然走关键词召回
@@ -240,11 +320,22 @@ async def build_container() -> Container:
     cancel_order = CancelOrderUseCase(product_repo, order_repo)
 
     # 两个子 Agent 工厂（检索专家 / 交易专家）：task_dispatch 调度时用
+    # 护栏判定器与候选登记表全进程唯一，主/子 Agent 必须共享同一份
+    recommendation_registry = RecommendationRegistry()
     search_factory = SearchAgentFactory(
         settings, catalog_search, bus, knowledge_base, circuit_registry, throttle,
+        preference_store=preference_store,
+        registry=recommendation_registry,
+        sequencing=sequencing_tracker,
+        loop_detector=loop_detector,
+        tool_budget=tool_budget,
+        case_store=case_store,
     )
     trade_factory = TradeAgentFactory(
         settings, place_order, query_order, cancel_order, bus, circuit_registry, throttle,
+        sequencing=sequencing_tracker,
+        loop_detector=loop_detector,
+        tool_budget=tool_budget,
     )
     # 偏好选取器：主 Agent 注入与子 Agent 注入共用同一实例，口径不会两头漂。
     # 用带缓存的 embedder：重复的偏好 statement 不会每轮重复 embed。
@@ -258,8 +349,24 @@ async def build_container() -> Container:
         sequencing=sequencing_tracker,
         loop_detector=loop_detector,
         preference_selector=preference_selector,
+        recommendation_registry=recommendation_registry,
+        tool_budget=tool_budget,
+        case_store=case_store,
     )
     sessions = SessionRegistry(main_factory, session_store)
+    # 会话淘汰时同步清理护栏判定器中的同会话条目，防止进程级状态无限增长
+    sessions.add_evict_hook(sequencing_tracker.reset)
+    sessions.add_evict_hook(loop_detector.reset)
+    sessions.add_evict_hook(tool_budget.reset)
+    sessions.add_evict_hook(case_store.reset)
+    # 类目别名表来自商品快照（快照热加载后新类目需重启才进抽取器；评估影响很小）
+    try:
+        catalog_products = await product_repo.list_all()
+    except Exception:  # noqa: BLE001 —— 目录读取失败不阻断启动
+        catalog_products = []
+    constraint_extractor = ConstraintExtractor(
+        {int(p.category_id): p.category_name for p in catalog_products if p.category_id and p.category_name},
+    )
     orchestrator = MainAgentOrchestrator(
         sessions, bus, preference_store, conversation_store, semantic_cache,
         output_guard_enabled=settings.output_guard_enabled,
@@ -268,6 +375,12 @@ async def build_container() -> Container:
         drift_detector=drift_detector,
         preference_selector=preference_selector,
         preference_top_k=settings.preference_top_k,
+        recommendation_registry=recommendation_registry,
+        session_locks=SessionLockRegistry(),
+        fact_guard_enabled=settings.fact_guard_enabled,
+        tool_budget=tool_budget,
+        case_store=case_store,
+        constraint_extractor=constraint_extractor,
     )
 
     # ==================== 3) 返回容器 ====================
@@ -287,4 +400,10 @@ async def build_container() -> Container:
         vector_index=vector_index,
         knowledge_base=knowledge_base,
         db_engine=db_engine,
+        index_sync=(
+            None if settings.local_fallback
+            else ProductIndexSynchronizer(product_repo, embedder, vector_index)
+        ),
+        preference_store=preference_store,
+        kb_version=kb_version,
     )

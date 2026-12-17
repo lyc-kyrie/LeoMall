@@ -65,7 +65,10 @@ class ConversationMessageRow(Base):
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
-    __table_args__ = (Index("ix_msg_session_turn", "session_id", "turn_index"),)
+    __table_args__ = (
+        Index("ix_msg_session_turn", "session_id", "turn_index"),
+        UniqueConstraint("session_id", "turn_index", name="uq_msg_session_turn"),
+    )
 
 
 class ConversationEventRow(Base):
@@ -85,6 +88,8 @@ class AgentSessionStateRow(Base):
 
     session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     state_json: Mapped[str] = mapped_column(Text)
+    # 乐观锁版本号：多进程同会话并发写时防止后写静默覆盖先写
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now(),
     )

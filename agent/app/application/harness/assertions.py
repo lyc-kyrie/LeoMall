@@ -100,12 +100,20 @@ def check_schema(tool_name: str, tool_result: Any) -> AssertionOutcome:
 
 @dataclass
 class SequencingTracker:
-    """按会话记录已调用工具，做顺序断言。"""
+    """按会话记录已调用工具，做顺序断言（带会话数/单会话记录上限防内存泄漏）。"""
 
+    max_sessions: int = 500
+    max_calls_per_session: int = 100
     _called: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
 
     def record(self, session_id: str, tool_name: str) -> None:
-        self._called[session_id].append(tool_name)
+        if session_id not in self._called and len(self._called) >= self.max_sessions:
+            oldest = next(iter(self._called))
+            self._called.pop(oldest, None)
+        history = self._called[session_id]
+        history.append(tool_name)
+        if len(history) > self.max_calls_per_session:
+            del history[: len(history) - self.max_calls_per_session]
 
     def called(self, session_id: str) -> list[str]:
         return list(self._called.get(session_id, []))

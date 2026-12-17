@@ -71,23 +71,7 @@ def build_task_dispatch_tool(
             return None
         return render_preference_hint(selected) if selected else None
 
-    async def task_dispatch(
-        subagent_type: Literal["search_agent", "trade_agent"],
-        demands: str,
-    ) -> ToolChunk:
-        """调度专家子代理执行子任务，返回子代理的结论（JSON 字符串）。
-
-        仅当子任务满足"可并行 / 需要上下文隔离 / 内部调用链较深"任一条件时使用；
-        简单的单步工具调用应自己直接调业务工具完成。
-        多个彼此独立的子任务请在同一轮一次性发起多个本工具调用，系统会并发执行。
-
-        Args:
-            subagent_type (`str`):
-                子代理类型："search_agent"（跨境商品检索专家）或 "trade_agent"（下单交易专家）。
-            demands (`str`):
-                自包含的自然语言指令，必须包含子代理完成任务所需的全部上下文
-                （买家偏好、预算、product_id/sku_id、收货地址等），子代理看不到主对话历史。
-        """
+    async def _run(subagent_type: str, demands: str) -> ToolChunk:
         session_id = ShoppingContext.current_session_id()
         started_at = datetime.now(timezone.utc).isoformat()
         started_monotonic = time.monotonic()
@@ -139,5 +123,49 @@ def build_task_dispatch_tool(
             content=[TextBlock(type="text", text=output)],
             state=ToolResultState.SUCCESS,
         )
+
+    if allow_trade:
+        async def task_dispatch(
+            subagent_type: Literal["search_agent", "trade_agent"],
+            demands: str,
+        ) -> ToolChunk:
+            """调度专家子代理执行子任务，返回子代理的结论（JSON 字符串）。
+
+            仅当子任务满足"可并行 / 需要上下文隔离 / 内部调用链较深"任一条件时使用；
+            简单的单步工具调用应自己直接调业务工具完成。
+            多个彼此独立的子任务请在同一轮一次性发起多个本工具调用，系统会并发执行。
+
+            Args:
+                subagent_type (`str`):
+                    子代理类型："search_agent"（商品检索专家）或 "trade_agent"（下单交易专家，仅交易域启用时可用）。
+                demands (`str`):
+                    自包含的自然语言指令，必须包含子代理完成任务所需的全部上下文
+                    （预算、类目、商品/规格约束等；买家长期偏好由系统自动注入，无需抄写），
+                    子代理看不到主对话历史。
+            """
+            return await _run(subagent_type, demands)
+
+        return task_dispatch
+
+    # 交易域关闭时从 schema 中彻底隐藏 trade_agent，避免模型看到不可用选项后误调
+    async def task_dispatch(
+        subagent_type: Literal["search_agent"],
+        demands: str,
+    ) -> ToolChunk:
+        """调度商品检索专家子代理执行子任务，返回子代理的结论（JSON 字符串）。
+
+        仅当子任务满足"可并行 / 需要上下文隔离 / 内部调用链较深"任一条件时使用；
+        简单的单步工具调用应自己直接调业务工具完成。
+        多个彼此独立的子任务请在同一轮一次性发起多个本工具调用，系统会并发执行。
+
+        Args:
+            subagent_type (`str`):
+                子代理类型："search_agent"（商品检索专家）。
+            demands (`str`):
+                自包含的自然语言指令，必须包含子代理完成任务所需的全部上下文
+                （预算、类目、属性偏好等；买家长期偏好由系统自动注入，无需抄写），
+                子代理看不到主对话历史。
+        """
+        return await _run(subagent_type, demands)
 
     return task_dispatch

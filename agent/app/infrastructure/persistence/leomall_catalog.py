@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -70,6 +71,22 @@ class LeomallProductRepository(ProductRepository):
         self._snapshot_path = Path(snapshot_path)
         initial = products if products is not None else load_catalog_snapshot(self._snapshot_path)
         self._products: dict[str, Product] = {p.product_id: p for p in initial}
+        self._version = self._compute_version(self._products.values())
+
+    @staticmethod
+    def _compute_version(products) -> str:
+        """商品快照内容指纹：改价/上下架/增删商品都会变化，供语义缓存失效使用。"""
+        digest = hashlib.sha256()
+        for product in sorted(products, key=lambda p: p.product_id):
+            digest.update(
+                f"{product.product_id}|{product.retail_price}|{product.counter_price}|"
+                f"{product.is_on_sale}|{product.name}|{product.brief}|{product.keywords}\n".encode(),
+            )
+        return digest.hexdigest()[:16]
+
+    @property
+    def version(self) -> str:
+        return self._version
 
     @property
     def count(self) -> int:
@@ -82,6 +99,7 @@ class LeomallProductRepository(ProductRepository):
             logger.warning("快照为空，保留原目录不变")
             return self.count
         self._products = {p.product_id: p for p in products}
+        self._version = self._compute_version(self._products.values())
         return self.count
 
     async def find_by_id(self, product_id: str) -> Optional[Product]:

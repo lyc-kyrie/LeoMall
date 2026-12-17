@@ -67,6 +67,12 @@ class TaskStatus:
     final_text: str = ""
     error: str = ""
     queue_position: int = 0
+    # 本轮最终候选商品卡（worker 写入；同步队列路径拿它组装 recommendations）
+    hits: tuple[dict, ...] = ()
+    explicit_cards: bool = False
+    # 品类知识证据链与 stop_reason（worker 写入；队列路径透传给 DTO）
+    evidence: tuple[dict, ...] = ()
+    stop_reason: str = ""
 
 
 class TaskQueue(ABC):

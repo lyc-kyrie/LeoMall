@@ -27,7 +27,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 from app.domain.catalog.ports.retrieval_ports import EmbeddingClient
 from app.infrastructure.cache.redis_cache import RedisCache
@@ -53,6 +53,7 @@ class SemanticHit:
     reply: str
     similarity: float
     matched_query: str
+    hits: tuple[dict, ...] = ()
 
 
 def _cosine(left: list[float], right: list[float]) -> float:
@@ -85,6 +86,8 @@ class SemanticCache:
         threshold: float = 0.95,
         enabled: bool = True,
         namespace: str = "",
+        catalog_version_provider: Optional[Callable[[], str]] = None,
+        kb_version_provider: Optional[Callable[[], str]] = None,
     ) -> None:
         self._cache = cache
         self._embedder = embedder
@@ -93,10 +96,30 @@ class SemanticCache:
         # namespace 应包含模型名与提示词指纹：改 prompt 或换模型后旧回复必须自动失效，
         # 否则修了 Agent 行为也会被 24h 内的旧缓存盖掉（实测踩过：改完 prompt 评测回复一字不差）
         self._namespace = namespace
+        # 商品快照版本作为额外的桶维度：改价/上下架后旧缓存里的商品卡与价格必须失效
+        self._catalog_version_provider = catalog_version_provider
+        # 品类知识库内容指纹：知识 md 更新后，引用旧口径的回复必须失效
+        self._kb_version_provider = kb_version_provider
 
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    def _catalog_version(self) -> str:
+        if self._catalog_version_provider is None:
+            return ""
+        try:
+            return str(self._catalog_version_provider() or "")
+        except Exception:  # noqa: BLE001 —— 版本获取失败时退化为旧 key，不阻断读缓存
+            return ""
+
+    def _kb_version(self) -> str:
+        if self._kb_version_provider is None:
+            return ""
+        try:
+            return str(self._kb_version_provider() or "")
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _bucket_key(self, buyer_id: str, scope: str = "") -> str:
         """桶 key = namespace + buyer_id + scope。
@@ -108,7 +131,7 @@ class SemanticCache:
         “符合您不要塑料的偏好”，直接向用户断言了一条它刚删掉的偏好。实测踩过。
         """
         digest = hashlib.sha256(
-            f"{self._namespace}\n{buyer_id}\n{scope}".encode(),
+            f"{self._namespace}\n{buyer_id}\n{scope}\n{self._catalog_version()}\n{self._kb_version()}".encode(),
         ).hexdigest()[:16]
         return f"semcache:{digest}"
 
@@ -144,11 +167,18 @@ class SemanticCache:
                     reply=entry.get("reply", ""),
                     similarity=round(similarity, 4),
                     matched_query=entry.get("query", ""),
+                    hits=tuple(entry.get("hits") or ()),
                 )
         return best if best and best.reply else None
 
     async def remember(
-        self, buyer_id: str, query: str, reply: str, has_history: bool, scope: str = "",
+        self,
+        buyer_id: str,
+        query: str,
+        reply: str,
+        has_history: bool,
+        scope: str = "",
+        hits: Optional[list[dict]] = None,
     ) -> None:
         if not self._enabled or has_history or not is_cacheable_query(query):
             return
@@ -162,7 +192,13 @@ class SemanticCache:
 
         key = self._bucket_key(buyer_id, scope)
         entries = await self._load_entries(buyer_id, scope)
-        entries.append({"query": _normalize(query), "reply": reply, "vector": vector})
+        entries.append({
+            "query": _normalize(query),
+            "reply": reply,
+            "vector": vector,
+            # 商品卡随文本一起缓存：命中时买家仍能看到可点击卡片
+            "hits": list(hits or []),
+        })
         try:
             await self._cache.set_json(key, entries[-_BUCKET_LIMIT:], _TTL_SECONDS)
         except Exception as err:  # noqa: BLE001

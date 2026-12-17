@@ -11,6 +11,7 @@ P0-6：订阅必须携带内部 token（配置了 INTERNAL_API_TOKEN 时强制�
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 from dataclasses import asdict
 from typing import Callable, Optional
@@ -34,17 +35,28 @@ class ConnectionManager:
     async def serve(self, websocket: WebSocket) -> None:
         await websocket.accept()
         try:
-            subscribe_payload = await websocket.receive_json()
+            # 未鉴权连接不能无限挂起占用连接资源：首包最多等 5 秒
+            subscribe_payload = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+        except asyncio.TimeoutError:
+            await websocket.close(code=4008, reason="订阅超时")
+            return
         except WebSocketDisconnect:
             return
-        # P0-6：内部 token 校验（与 HTTP 端点同一密钥）
+        if not isinstance(subscribe_payload, dict):
+            await websocket.close(code=4000, reason="订阅消息格式无效")
+            return
+        # P0-6：内部 token 校验（与 HTTP 端点同一密钥，常量时间比较防时序侧信道）
         expected = self._internal_token_getter()
-        if expected and subscribe_payload.get("internal_token") != expected:
+        provided = subscribe_payload.get("internal_token")
+        if expected and not (
+            isinstance(provided, str)
+            and hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+        ):
             await websocket.close(code=4001, reason="内部 token 无效")
             return
         session_id = subscribe_payload.get("shopping_session_id")
-        if not session_id:
-            await websocket.close(code=4000, reason="缺少 shopping_session_id")
+        if not isinstance(session_id, str) or not session_id or len(session_id) > 64:
+            await websocket.close(code=4000, reason="缺少或非法的 shopping_session_id")
             return
 
         queue = self._bus.subscribe(session_id)

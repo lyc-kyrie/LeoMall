@@ -101,13 +101,29 @@ class DriftDetector:
 
     check_interval: int = CHECK_INTERVAL
     judge: Optional[LlmJudge] = None
+    max_sessions: int = 500
     _traces: dict[str, _SessionTrace] = field(default_factory=lambda: defaultdict(_SessionTrace))
 
     def start_turn(self, session_id: str, original_query: str) -> None:
+        if session_id not in self._traces and len(self._traces) >= self.max_sessions:
+            self._traces.pop(next(iter(self._traces)), None)
         trace = self._traces[session_id]
         if not trace.original_query:
             trace.original_query = original_query
             trace.keywords = extract_keywords(original_query)
+
+    def find_blacklist_hits(self, session_id: str, keywords: list[str]) -> list[str]:
+        """在最近动作摘要里检查是否出现买家 dislike 黑名单关键词。"""
+        trace = self._traces.get(session_id)
+        if trace is None or not trace.recent_actions:
+            return []
+        recent_text = " ".join(trace.recent_actions).lower()
+        hits: list[str] = []
+        for keyword in keywords:
+            term = (keyword or "").strip().lower()
+            if term and term in recent_text and keyword not in hits:
+                hits.append(keyword)
+        return hits
 
     def observe_action(
         self,

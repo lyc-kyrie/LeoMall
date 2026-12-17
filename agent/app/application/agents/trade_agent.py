@@ -9,11 +9,16 @@ create_order_tool / query_order_tool / cancel_order_tool。
 """
 from __future__ import annotations
 
+from typing import Optional
+
 from agentscope.agent import Agent, ReActConfig
 from agentscope.tool import FunctionTool, Toolkit
 
 from app.application.agents.context_policy import build_context_config
 from app.application.agents.permissions import allow_business_tools
+from app.application.harness.assertions import SequencingTracker
+from app.application.harness.loop_detector import LoopDetector
+from app.application.harness.tool_budget import ToolBudgetTracker
 from app.application.prompts.loader import load_prompts
 from app.application.tools.order_tools import (
     build_cancel_order_tool,
@@ -26,6 +31,7 @@ from app.application.usecases.order_usecases import (
     QueryOrderUseCase,
 )
 from app.infrastructure.eventbus import TradeEventBus
+from app.infrastructure.harness_middleware import HarnessToolMiddleware
 from app.infrastructure.llm import create_chat_model
 from app.infrastructure.throttle import GatewayThrottle
 from app.infrastructure.resilience import (
@@ -33,6 +39,7 @@ from app.infrastructure.resilience import (
     ToolResilienceMiddleware,
 )
 from app.infrastructure.settings import Settings
+from app.infrastructure.tool_budget_middleware import ToolBudgetMiddleware
 from app.infrastructure.tracing import build_agent_middlewares
 
 
@@ -46,17 +53,37 @@ class TradeAgentFactory:
         bus: TradeEventBus,
         circuit_registry: CircuitBreakerRegistry,
         throttle: GatewayThrottle,
+        sequencing: Optional[SequencingTracker] = None,
+        loop_detector: Optional[LoopDetector] = None,
+        tool_budget: Optional[ToolBudgetTracker] = None,
     ) -> None:
         self._settings = settings
+        self._tool_budget = tool_budget
         self._place_order = place_order
         self._query_order = query_order
         self._cancel_order = cancel_order
         self._bus = bus
         self._circuit_registry = circuit_registry
         self._throttle = throttle
+        self._sequencing = sequencing or SequencingTracker()
+        self._loop_detector = loop_detector or LoopDetector(
+            repeat_threshold=settings.loop_repeat_threshold,
+        )
 
     def _resilience(self) -> list:
-        return [ToolResilienceMiddleware(self._circuit_registry, self._bus)]
+        chain: list = []
+        if self._tool_budget is not None and self._settings.tool_budget_enabled:
+            chain.append(ToolBudgetMiddleware(self._tool_budget, self._bus))
+        if self._settings.harness_enabled:
+            chain.append(
+                HarnessToolMiddleware(
+                    sequencing=self._sequencing,
+                    loop_detector=self._loop_detector,
+                    bus=self._bus,
+                ),
+            )
+        chain.append(ToolResilienceMiddleware(self._circuit_registry, self._bus))
+        return chain
 
     def build_tools(self) -> list[FunctionTool]:
         """TradeAgent 的业务工具集，MainAgent 单干时持有同一批（均带超时+熔断保护）。"""

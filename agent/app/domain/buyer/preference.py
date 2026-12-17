@@ -11,8 +11,33 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import re
 
 VALID_KINDS = ("like", "dislike")
+
+_DISLIKE_PREFIX_RE = re.compile(
+    r"^(?:不要|不喜欢|不想要|不接受|不能|避免|避开|忌口|别买|别用|别|不买|不用|带)\s*",
+)
+_DISLIKE_SUFFIX_RE = re.compile(r"(?:的)?(?:材质|材料|商品|产品|东西|类型|类)\s*$")
+
+
+def dislike_keywords(statement: str) -> tuple[str, ...]:
+    """把一条 dislike 陈述压缩成可做子串匹配的关键词。
+
+    “不要塑料材质” → “塑料”；“不喜欢红色” → “红色”。
+    只用于检索后的候选粗过滤，拿不到关键词时回退为原句，宁可不命中也不误杀。
+    """
+    text = statement.strip()
+    core = _DISLIKE_PREFIX_RE.sub("", text).strip()
+    core = _DISLIKE_SUFFIX_RE.sub("", core).strip()
+    if not core:
+        return ()
+    keywords = {core}
+    # 去掉常见修饰词后再补一个更短的核心词，如“塑料包装”也应命中“塑料”商品
+    for suffix in ("包装", "颜色", "款式"):
+        if core.endswith(suffix) and len(core) > len(suffix):
+            keywords.add(core[: -len(suffix)].strip())
+    return tuple(k for k in keywords if k)
 
 
 @dataclass(frozen=True)
