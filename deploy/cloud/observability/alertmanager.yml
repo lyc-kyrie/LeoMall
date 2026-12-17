@@ -1,17 +1,21 @@
 # B6（2026-12-08 生产评审）：告警送达出口。
-# 此前 9 条告警规则只在 Prometheus /alerts 页面可见，无人值守时等于没有告警。
+# 2026-12-17：按所有者选择改为 163 邮箱邮件告警（替代占位 webhook）。
 #
-# 【必做】把 receivers.webhook_configs.url 换成你的实际接收端：
-#   - 企业微信/飞书/钉钉群机器人：需要一个 webhook 转发器（如 prometheus-alert-webhook
-#     或自建转发服务），Alertmanager 原生 webhook 是通用 JSON POST；
-#   - 邮件：改用 email_configs（smtp_smarthost / smtp_auth_password 等）；
-#   - 临时验证：可先指向 https://webhook.site 的临时地址观察告警 JSON。
-# 未替换占位地址时告警会投递失败（Alertmanager 日志可见），链路其余部分不受影响。
+# 需要的服务器侧准备（不要提交进 Git / 不要打进部署包）：
+#   1. 163 邮箱网页版：设置 → POP3/SMTP/IMAP → 开启「POP3/SMTP 服务」→ 获取「授权密码」；
+#   2. 在服务器上写授权码文件（只放授权码，不是邮箱登录密码）：
+#        mkdir -p /opt/leomall/observability/secrets
+#        printf '%s' '你的163授权码' > /opt/leomall/observability/secrets/smtp_auth_password
+#        chmod 600 /opt/leomall/observability/secrets/smtp_auth_password
+#   3. docker compose --profile observability up -d alertmanager
+#
+# Alertmanager v0.27.0 的邮件实现：smarthost 端口为 465 时走隐式 TLS（tls.Dial），
+# 因此必须 require_tls: false（TLS 已建立，不再探测 STARTTLS）。
 global:
   resolve_timeout: 5m
 
 route:
-  receiver: webhook
+  receiver: email
   group_by: ['alertname']
   group_wait: 30s
   group_interval: 5m
@@ -19,14 +23,26 @@ route:
   routes:
     # critical 级别（支付回调失败/备份失败等）单独更快重复提醒
     - matchers: ['severity="critical"']
-      receiver: webhook
+      receiver: email
       repeat_interval: 1h
 
 receivers:
-  - name: webhook
-    webhook_configs:
-      - url: 'http://REPLACE-ME.example.com/leomall-alert'
+  - name: email
+    email_configs:
+      # 163 免费邮箱：smtp.163.com:465（SSL）；账号与收件地址均为 13327940927@163.com
+      - to: '13327940927@163.com'
+        from: '13327940927@163.com'
+        smarthost: 'smtp.163.com:465'
+        auth_username: '13327940927@163.com'
+        # 授权码从文件读取（Alertmanager auth_password_file），不把口令写进本文件
+        auth_password_file: '/etc/alertmanager/secrets/smtp_auth_password'
+        hello: '163.com'
+        require_tls: false
         send_resolved: true
+        headers:
+          Subject: '[LeoMall 告警] {{ .Status | toUpper }} {{ .CommonLabels.alertname }}'
+          To: '13327940927@163.com'
+          From: '13327940927@163.com'
 
 inhibit_rules:
   # 实例宕机时抑制该实例的其余告警，减少噪音

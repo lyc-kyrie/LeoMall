@@ -11,7 +11,12 @@
 param(
     [switch]$SkipFrontend,
     [switch]$SkipBackend,
-    [switch]$ExportCatalog
+    [switch]$ExportCatalog,
+    # 仅本地 dev.ps1 使用：保留 package\.env 与 db\data 等本地运行产物。
+    # 生成给服务器上传的部署包时不要加，配合 -PurgeLocalArtifacts 清除残留。
+    [switch]$KeepLocalEnv,
+    # 清理 package 目录中遗留的本地 .env / db\data / 日志 / *.bak 后再产出部署包（F-07）
+    [switch]$PurgeLocalArtifacts
 )
 $ErrorActionPreference = 'Stop'
 
@@ -80,16 +85,33 @@ foreach ($sub in @('leomall', 'www', 'agent', 'agent-data', 'db\init-sql', 'db\c
 # 编排与配置
 Copy-Item -LiteralPath (Join-Path $CloudDir 'docker-compose.yml') -Destination $Pkg
 Copy-Item -LiteralPath (Join-Path $CloudDir '.env.example')     -Destination $Pkg
-Copy-Item -LiteralPath (Join-Path $CloudDir 'nginx\leomall.conf') -Destination (Join-Path $Pkg 'nginx')
+Copy-Item -LiteralPath (Join-Path $CloudDir 'nginx\leomall.conf')       -Destination (Join-Path $Pkg 'nginx')
+Copy-Item -LiteralPath (Join-Path $CloudDir 'nginx\leomall-shared.conf') -Destination (Join-Path $Pkg 'nginx')
+Copy-Item -LiteralPath (Join-Path $CloudDir 'nginx\leomall-tls.conf')    -Destination (Join-Path $Pkg 'nginx')
+# 证书目录只带说明与忽略规则；真实证书/私钥只在服务器保存，绝不从开发机打包
+$certsDest = Join-Path $Pkg 'nginx\certs'
+if (Test-Path -LiteralPath $certsDest) { Remove-Item -LiteralPath $certsDest -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $certsDest | Out-Null
+foreach ($f in @('README.md', '.gitignore')) {
+    $srcF = Join-Path $CloudDir "nginx\certs\$f"
+    if (Test-Path -LiteralPath $srcF) { Copy-Item -LiteralPath $srcF -Destination $certsDest }
+}
 Copy-Item -LiteralPath (Join-Path $CloudDir 'leomall\Dockerfile') -Destination (Join-Path $Pkg 'leomall')
 Copy-Item -LiteralPath (Join-Path $CloudDir 'db\conf.d\my.cnf')   -Destination (Join-Path $Pkg 'db\conf.d')
 # B3：应用账号口令覆盖脚本（强制 LF，Linux 容器内可执行）
 $initSh = [IO.File]::ReadAllText((Join-Path $CloudDir 'db\init-app-user.sh')) -replace "`r`n", "`n"
-[IO.File]::WriteAllText((Join-Path $Pkg 'db\init-app-user.sh'), $initSh, [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText((Join-Path $Pkg 'db\init-sql\zz-init-app-user.sh'), $initSh, [Text.UTF8Encoding]::new($false))
 # B6：观测栈配置（Prometheus 规则/Grafana/Alertmanager）与定时备份脚本
 $obsDest = Join-Path $Pkg 'observability'
 if (Test-Path -LiteralPath $obsDest) { Remove-Item -LiteralPath $obsDest -Recurse -Force }
 Copy-Item -LiteralPath (Join-Path $CloudDir 'observability') -Destination $obsDest -Recurse
+# observability\secrets：只保留 README.md 与 .gitignore，不把本地 163 授权码打进部署包
+$obsSecrets = Join-Path $obsDest 'secrets'
+if (Test-Path -LiteralPath $obsSecrets) {
+    Get-ChildItem -LiteralPath $obsSecrets -Force |
+        Where-Object { $_.Name -notin @('README.md', '.gitignore') } |
+        Remove-Item -Recurse -Force
+}
 $backupSh = [IO.File]::ReadAllText((Join-Path $CloudDir 'backup.sh')) -replace "`r`n", "`n"
 [IO.File]::WriteAllText((Join-Path $Pkg 'backup.sh'), $backupSh, [Text.UTF8Encoding]::new($false))
 
@@ -135,6 +157,41 @@ $SqlParts = foreach ($name in @('leomall_schema.sql', 'leomall_table.sql', 'leom
 
 # 包内说明与忽略规则
 [IO.File]::WriteAllText((Join-Path $Pkg '.gitignore'), "*`n!.gitignore`n", [Text.UTF8Encoding]::new($false))
+
+# ---------- 5. F-07：部署包禁止携带本地密钥与运行数据 ----------
+# 旧问题：package\ 里遗留着本地 dev 的 .env（含真实 LLM Key / 弱 DB 口令）、
+# db\data（本地 MySQL 数据文件）、leomall\logs 及 *.bak*，整目录 scp/压缩即外泄。
+if (-not $KeepLocalEnv) {
+    $staleEnv = @(Get-ChildItem -LiteralPath $Pkg -Force -File -Filter '.env*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne '.env.example' })
+    $staleDirs = @('db\data', 'leomall\logs') | Where-Object { Test-Path -LiteralPath (Join-Path $Pkg $_) }
+    # 按路径从长到短删除：先删子文件再删父目录，避免目录先被删后子项报路径不存在
+    $staleBackups = @(Get-ChildItem -LiteralPath $Pkg -Recurse -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '\.bak(-|$)|\.orig$' } |
+        Sort-Object { $_.FullName.Length } -Descending)
+    # 证书目录与告警授权码目录：除说明文件外一律视为敏感残留
+    $staleCerts = @(Get-ChildItem -LiteralPath (Join-Path $Pkg 'nginx\certs') -Force -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notin @('README.md', '.gitignore') })
+    $staleSecrets = @(Get-ChildItem -LiteralPath (Join-Path $Pkg 'observability\secrets') -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notin @('README.md', '.gitignore') })
+    if ($staleEnv.Count -gt 0 -or $staleDirs.Count -gt 0 -or $staleBackups.Count -gt 0 -or $staleCerts.Count -gt 0 -or $staleSecrets.Count -gt 0) {
+        if ($PurgeLocalArtifacts) {
+            foreach ($f in $staleEnv)   { Remove-Item -LiteralPath $f.FullName -Force }
+            foreach ($d in $staleDirs)  { Remove-Item -LiteralPath (Join-Path $Pkg $d) -Recurse -Force }
+            foreach ($b in $staleBackups) { Remove-Item -LiteralPath $b.FullName -Recurse -Force }
+            foreach ($c in $staleCerts) { Remove-Item -LiteralPath $c.FullName -Force }
+            foreach ($s in $staleSecrets) { Remove-Item -LiteralPath $s.FullName -Recurse -Force }
+            Write-Host '已清理部署包内的本地 .env / db\data / 日志 / *.bak / 证书与授权码残留' -ForegroundColor Yellow
+        } else {
+            $names = @($staleEnv | ForEach-Object { $_.Name }) + @($staleDirs) + @($staleBackups | ForEach-Object { $_.Name }) + @($staleCerts | ForEach-Object { $_.Name }) + @($staleSecrets | ForEach-Object { $_.Name })
+            throw "部署包目录残留本地开发产物：$($names -join '、')。上传前请加 -PurgeLocalArtifacts 自动清理，或加 -KeepLocalEnv 仅供本地 dev 使用"
+        }
+    }
+    # 兜底断言：任何密钥形态文件都不允许留在待上传目录
+    $leak = @(Get-ChildItem -LiteralPath $Pkg -Force -File -Filter '.env*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne '.env.example' })
+    if ($leak.Count -gt 0) { throw "部署包仍含 .env 文件：$($leak.Name -join '、')" }
+}
 
 $sizeMB = [math]::Round((Get-ChildItem -LiteralPath $Pkg -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
 Write-Host @"

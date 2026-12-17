@@ -19,5 +19,5 @@ selenium-debug.log
 *.sln
 *.local
 
-package-lock.json
+# package-lock.json 必须入库：CI 用 npm ci，且依赖安装需要可复现（2026-12-17 Ship 评审 F-05）
 yarn.lock

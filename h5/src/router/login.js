@@ -40,5 +40,20 @@ export default [
     name: 'forgetStatus',
     props: true,
     component: () => import('@/views/login/forget-status')
+  },
+  // F-08（2026-12-17）：用户协议与隐私政策，挂在 /login 下以沿用认证页白名单，未登录可读
+  {
+    path: '/login/agreement',
+    name: 'agreement',
+    meta: { showHeader: true, title: '用户协议' },
+    props: { kind: 'agreement' },
+    component: () => import('@/views/login/legal')
+  },
+  {
+    path: '/login/privacy',
+    name: 'privacy',
+    meta: { showHeader: true, title: '隐私政策' },
+    props: { kind: 'privacy' },
+    component: () => import('@/views/login/legal')
   }
 ];

@@ -57,12 +57,19 @@ function Initialize-Env {
     $root = & $hex 16
     $token = & $hex 32
     $jwt = & $hex 32
+    $adminInit = & $hex 12
+    $redis = & $hex 16
+    $grafana = & $hex 12
     $text = @"
 PUBLIC_BASE_URL=http://localhost
 MYSQL_ROOT_PASSWORD=$root
 MYSQL_APP_PASSWORD=123456
 INTERNAL_API_TOKEN=$token
 LEOMALL_JWT_SECRET=$jwt
+LEOMALL_ADMIN_INIT_PASSWORD=$adminInit
+LEOMALL_REDIS_PASSWORD=$redis
+GRAFANA_ADMIN_PASSWORD=$grafana
+LEOMALL_PAY_MOCK=true
 LOCAL_FALLBACK=1
 "@
     [IO.File]::WriteAllText($envFile, $text, [Text.UTF8Encoding]::new($false))
@@ -127,7 +134,7 @@ function Invoke-Up([bool]$withBuild) {
     & docker @composeArgs
     if ($LASTEXITCODE -ne 0) { throw 'docker compose up 失败，用 dev.ps1 logs 看具体服务日志' }
     Show-Status
-    Write-Host "`nH5 http://localhost/    Admin http://localhost/admin/（演示账号 user123/user123、admin123/admin123）" -ForegroundColor Cyan
+    Write-Host "`nH5 http://localhost/    Admin http://localhost/admin/（H5 演示账号 user123/user123；后台账号 admin，口令见 package\.env 的 LEOMALL_ADMIN_INIT_PASSWORD；内测演示不收款）" -ForegroundColor Cyan
 }
 
 switch ($Action) {
@@ -135,7 +142,7 @@ switch ($Action) {
         Invoke-Up ([bool]$Build)
     }
     'rebuild' {
-        $pkgArgs = @('-File', (Join-Path $PSScriptRoot 'package.ps1'))
+        $pkgArgs = @('-File', (Join-Path $PSScriptRoot 'package.ps1'), '-KeepLocalEnv')
         if (-not $Full) { $pkgArgs += '-SkipBackend' }
         # 优先 PowerShell 7；没装 pwsh 时回退到当前宿主（Windows PowerShell 5.1 同样可用）
         $psExe = (Get-Command pwsh -ErrorAction SilentlyContinue | Select-Object -First 1).Source

@@ -1,14 +1,16 @@
 # LeoMall
 
-一体化智能商城系统：Spring Boot 多模块后端 + Vue2 管理后台 + Vue2 H5 用户端 + Python 智能导购 Agent。
+一体化智能商城系统：Spring Boot 多模块后端 + Vue3 管理后台 + Vue3 H5 用户端 + Python 智能导购 Agent。
+
+> **当前口径（2026-12-17）：内测演示不收款。** 支付走演示模式（`LEOMALL_PAY_MOCK=true`），下单即“已支付”仅为演示流程，不调用微信支付、无真实资金流，不得对外承诺真实交易。
 
 ## 目录结构
 
 | 目录 | 内容 |
 |---|---|
 | `server/` | Java 后端多模块（`com.leomall.*`），父 POM 在 `server/pom.xml` |
-| `admin/` | 管理后台前端（Vue2 + Element UI），含智能助手会话记录与推荐效果 |
-| `h5/` | 用户端 H5（Vue2 + Vant），含全局悬浮智能导购对话框 |
+| `admin/` | 管理后台前端（Vue 3 + Vite 5 + Element Plus），含智能助手会话记录与推荐效果 |
+| `h5/` | 用户端 H5（Vue 3 + Vite 5 + Vant 4），含全局悬浮智能导购对话框 |
 | `agent/` | 智能导购 Agent（Python 3.11 + FastAPI + AgentScope 2.x） |
 | `sql/` | 数据库建库 / 建表 / 初始数据脚本 |
 | `deploy/` | 单机与容器部署配置样例 |
@@ -18,7 +20,7 @@
 ## 技术栈
 
 - 后端：Spring Boot 3.4.5 / Java 17 / Maven / MyBatis / Spring Security 6 + Spring Session / Druid / MySQL 8
-- 前端：Vue2 + vue-cli 3（webpack4），管理后台 Element UI 2.x，H5 Vant2
+- 前端：Vue 3.5 + Vite 5，管理后台 Element Plus 2.x，H5 Vant 4
 - Agent：Python 3.11、FastAPI、AgentScope 2.x、Qdrant（可选）、SQLite
 
 ## 快速启动
@@ -41,6 +43,7 @@ mysql -uroot -p --default-character-set=utf8mb4 leomall < sql/leomall_data.sql
 |---|---|
 | `LEOMALL_JWT_SECRET` | 用户端 JWT 签名密钥，≥32 字符强随机串（可用 `openssl rand -hex 32` 生成）。**未配置后端拒绝启动**；更换后所有已登录用户 token 失效，需重新登录 |
 | `LEOMALL_AGENT_INTERNAL_TOKEN` | Java BFF 与导购 Agent 的共享令牌，必须与 `agent/.env` 的 `INTERNAL_API_TOKEN` 一致；未配置时导购聊天不可用 |
+| `LEOMALL_ADMIN_INIT_PASSWORD` | 管理员初始口令覆盖（≥8 位强随机串，不得为 `admin123`）。库中管理员仍是初始口令 `admin123` 时，后端启动会用它覆盖；未设置且仍为初始口令时**后端拒绝启动**（2026-12-17 上线评审 F-01） |
 
 按需配置：
 

@@ -13,6 +13,12 @@
 		<div class="register_footer">
 			已有账号?
 			<router-link to="/login" class="red">登录</router-link>
+			<div class="register_legal">
+				继续即表示已阅读并同意
+				<router-link to="/login/agreement">《用户协议》</router-link>
+				与
+				<router-link to="/login/privacy">《隐私政策》</router-link>
+			</div>
 		</div>
 	</md-field-group>
 </template>

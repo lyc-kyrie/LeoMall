@@ -12,14 +12,16 @@ LLM 走外部 API，无需 GPU。
 
 ```
 公网 :80 (Nginx)
- ├─ /            → www/h5      H5 用户端（user123/user123）
- ├─ /admin/      → www/admin   管理后台（admin123/admin123）
+ ├─ /            → www/h5      H5 用户端（演示账号 user123/user123）
+ ├─ /admin/      → www/admin   管理后台（账号 admin，口令由 .env 的 LEOMALL_ADMIN_INIT_PASSWORD 首次启动覆盖，不再是 admin123）
  └─ /leomall/**  → backend:8080（含商品图片 /leomall/wx/storage/fetch/）
                      └─ 智能导购 BFF → agent:8000（仅容器内网，X-Internal-Token 鉴权）
 backend → mysql:3306（仅容器内网）
 ```
 
-安全组只放行 **22（建议限源 IP）和 80**；3306/8080/8000/6379 一律不对公网开放。
+安全组放行：**22（强烈建议限源 IP）、80、443**；3306/8080/8000/6379 一律不对公网开放。
+注意：申请/续期公网 IP 证书时 ZeroSSL 的验证服务器需要从公网访问 80 端口的 `/.well-known/acme-challenge/`，
+验证期间 80 不能只放行本机 IP；证书就绪后可再把 80 收紧（仍建议保留给 301 跳转与下次续期）。
 
 ## 1. 服务器初始化（一次性）
 
@@ -54,9 +56,10 @@ pwsh -File deploy\cloud\util\package.ps1 -ExportCatalog
 2. `mvn clean package -DskipTests` 出后端 exec jar；
 3. 从 MySQL 导出商品快照（或复用 `agent/data/leomall_catalog.json`）；
 4. 组装 `deploy\cloud\package\`：compose、Nginx 配置、jar、前端 dist、Agent 源码最小子集、
-   合并后的建库 SQL、商品快照。
+   合并后的建库 SQL、商品快照；
+5. **密钥与本地数据清理（F-07）**：默认模式发现 `package\.env`、`db\data`、`leomall\logs` 或 `*.bak*` 会**直接报错拒停**，避免把本地密钥/数据一起上传。生成正式部署包请加 `-PurgeLocalArtifacts` 自动清理；`dev.ps1` 本地开发会自动带 `-KeepLocalEnv` 保留本地 `.env`。
 
-上传：
+上传（请确认 package 目录下没有 `.env`、没有 `db\data`）：
 ```powershell
 scp -r deploy\cloud\package ubuntu@<服务器IP>:/opt/leomall
 # 注意：让 package 的内容直接落在 /opt/leomall 下（docker-compose.yml 在其根部）
@@ -70,7 +73,7 @@ cp .env.example .env
 vim .env
 ```
 
-`.env` 必改五项：
+`.env` 必改六项：
 
 | 变量 | 说明 |
 |---|---|
@@ -78,6 +81,8 @@ vim .env
 | `MYSQL_ROOT_PASSWORD` | root 强随机口令（仅容器内用） |
 | `INTERNAL_API_TOKEN` | Java↔Agent 服务间令牌，长随机串；**两侧共用同一个值**，缺失时 backend 不发 `X-Internal-Token`，agent 一律 401 |
 | `LEOMALL_JWT_SECRET` | 用户端 JWT 签名密钥，**≥32 字符强随机串，必填**；缺失或过短 backend 拒绝启动。更换后所有已登录用户需重新登录 |
+| `LEOMALL_ADMIN_INIT_PASSWORD` | 管理员初始口令覆盖（**≥8 位强随机串，不得为 `admin123`**，可用 `openssl rand -hex 12` 生成）。首次启动由 `AdminInitialPasswordBootstrap` 用它覆盖初始化 SQL 里的 `admin123`；未设置且库中仍是初始口令时 **backend 拒绝启动**（F-01） |
+| `LEOMALL_PAY_MOCK` | **当前业务口径：内测演示不收款 → `true`**。`true` 时下单即支付成功、退款仅本地状态流转，无真实资金流；不得对外承诺真实交易 |
 | `MYSQL_APP_PASSWORD` | 应用账号口令，**必须与 db/init-sql/leomall.sql 中 `create user 'leomall'@'%' identified by '...'` 完全一致**（当前 SQL 是 `123456`，即模板默认值）；生产在首次启动前把 SQL 与 `.env` 一起改成强口令——数据卷初始化后再改 SQL 不生效，需 `ALTER USER` |
 
 启动：
@@ -97,6 +102,8 @@ docker compose logs -f backend   # 看到 Started ... 即就绪
 |---|---|---|---|
 | `INTERNAL_API_TOKEN` | backend / agent / agent-worker | backend 侧叫 `LEOMALL_AGENT_INTERNAL_TOKEN`；agent 侧仍叫 `INTERNAL_API_TOKEN` | 未设置：compose 插值阶段直接报错（backend 用了 `${INTERNAL_API_TOKEN:?}`）。值不一致或只有一侧有值：agent 有令牌就校验、backend 空值不发头 → **401**（agent 日志 `内部 token 无效`）。agent 容器里 `HOST=0.0.0.0`，令牌为空会被启动自检拒绝启动 |
 | `LEOMALL_JWT_SECRET` | backend | `LEOMALL_JWT_SECRET` | 未设置：compose 插值阶段直接报错；直接 `java -jar` 运行时 `JwtSecretInitializer` 拒绝启动（<32 字符同样拒绝） |
+| `LEOMALL_ADMIN_INIT_PASSWORD` | backend | `LEOMALL_ADMIN_INIT_PASSWORD` | 未设置/不合法且库中管理员仍是 `admin123`：`AdminInitialPasswordBootstrap` 拒绝启动（fail-fast，杜绝默认口令公网暴露） |
+| `LEOMALL_PAY_MOCK` | backend | `LEOMALL_PAY_MOCK` | 缺省按 `true`（内测演示不收款）；启动日志会打印 `【内测演示不收款】` 提醒 |
 | `PUBLIC_BASE_URL` | backend（命令行参数） | — | `docker compose` 插值阶段报错，容器根本不创建 |
 
 **改 `.env` 后必须重建容器**：
@@ -167,10 +174,64 @@ docker exec leomall-agent python -c "import urllib.request;print(urllib.request.
 
 浏览器：
 - `http://<服务器IP>/` → H5，登录 user123/user123，首页悬浮导购框发一句"300元内的四件套"应返回商品卡；
-- `http://<服务器IP>/admin/` → 管理后台，admin123/admin123；
+- `http://<服务器IP>/admin/` → 管理后台，账号 `admin`，口令为服务器 `.env` 里的 `LEOMALL_ADMIN_INIT_PASSWORD`（首次启动已覆盖 `admin123`）；`admin123` 登录必须失败；
 - 后台上传一张商品图，确认图片 URL 是 `PUBLIC_BASE_URL` 前缀且能打开。
 
-**上线后立即修改默认账号密码**（admin123/user123 是公开的演示口令）。
+**默认口令收口（F-01，2026-12-17）**：管理员侧已由启动引导强制覆盖 `admin123`，未配置 `LEOMALL_ADMIN_INIT_PASSWORD` 时后端拒绝启动；H5 演示账号 `user123/user123` 为普通用户（无后台权限），仅用于内测演示，正式对外前请禁用或改密。
+
+## 4.1 HTTPS（公网 IP 证书，2026-12-17）
+
+没有域名时，用 **ZeroSSL 免费 90 天 IP 证书**（证书 SAN 为你的 ECS 公网 IP，浏览器直接信任）。
+不需要域名，也不需要 ICP 备案；到期需重新签发（每 90 天一次）。
+
+### 首次签发步骤
+
+1. **保持 HTTP 模式启动站点**（证书还没拿到，不能切 TLS）：
+   `.env` 里确保没有设置 `NGINX_CONF`（或设为 `leomall.conf`），`docker compose up -d`，
+   确认 `curl -I http://<公网IP>/` 返回 200。安全组 80 对公网放行（ZeroSSL 验证节点要访问）。
+2. 打开 https://app.zerossl.com → 注册/登录 → **New Certificate** → 选 **90-Day Free** →
+   在 Domains 里填你的 **公网 IP**（如 `47.98.x.x`）→ Next → Free。
+3. 验证方式选 **HTTP File (Upload)**：
+   下载页面给的验证文件（文件名是随机 token，无后缀），上传到服务器
+   `/opt/leomall/www/h5/.well-known/acme-challenge/<token>`（容器内路径
+   `/usr/share/nginx/www/h5/.well-known/acme-challenge/<token>`；目录不存在就 `mkdir -p`）。
+   浏览器访问 `http://<公网IP>/.well-known/acme-challenge/<token>` 能看到文件内容即可点验证。
+4. 验证通过后下载证书 zip，解压得到 `certificate.crt`（叶子）、`ca_bundle.crt`（中间证书）、`private.key`。
+   在开发机或服务器拼出 fullchain 并上传到**服务器** `/opt/leomall/nginx/certs/`：
+
+   ```bash
+   mkdir -p /opt/leomall/nginx/certs
+   cat certificate.crt ca_bundle.crt > /opt/leomall/nginx/certs/fullchain.pem
+   cp private.key /opt/leomall/nginx/certs/privkey.pem
+   chmod 600 /opt/leomall/nginx/certs/privkey.pem
+   ```
+
+5. 修改服务器 `.env`：
+   ```ini
+   NGINX_CONF=leomall-tls.conf
+   PUBLIC_BASE_URL=https://<公网IP>
+   ```
+   然后 `docker compose up -d nginx`（重建容器生效；`restart` 不会重新读挂载变量），
+   安全组放行 **443**。
+6. 验证：
+   ```bash
+   curl -I http://<公网IP>/        # 应 301 到 https://
+   curl -I https://<公网IP>/       # 应 200，且带 strict-transport-security 头
+   docker exec leomall-nginx nginx -t
+   ```
+
+### 续期（90 天）
+
+ZeroSSL 控制台重新签发同一 IP → 覆盖服务器 `nginx/certs/fullchain.pem` 与 `privkey.pem` →
+`docker exec leomall-nginx nginx -s reload`。也可在服务器用 acme.sh 自动续期（非必需）。
+证书与私钥不入库、不打包（`nginx/certs/.gitignore` 已忽略，`package.ps1` 会清空）。
+
+### 切换 TLS 后的注意点
+
+- Nginx 入口由 `leomall.conf` 换成 `leomall-tls.conf`（两者共享 `leomall-shared.conf` 的路由/限流/SSE 规则）；
+  本地 `dev.ps1` 不设 `NGINX_CONF`，继续走 HTTP，不受影响。
+- 上传到服务器的旧 `.env` 授权码文件、证书私钥权限保持 `600`。
+- 若浏览器仍显示 HTTP 或证书告警：确认访问地址是 `https://<公网IP>`、证书 SAN 含该 IP、安全组已放 443。
 
 ## 5. 启用真实大模型导购（可选）
 
@@ -247,7 +308,7 @@ H5 提问后，BFF 返回里应为 `degraded=false`、`model=<模型ID>`；若�
 | 看日志 | `docker compose logs -f backend agent nginx` |
 | 数据库备份（B6：定时） | `chmod +x backup.sh` 后 crontab：`30 2 * * * /opt/leomall/backup.sh >> /opt/leomall/backups/backup.log 2>&1`；脚本含一致性导出/gzip 校验/保留期轮转/失败直推 Alertmanager；异地副本配 `BACKUP_REMOTE`（rclone） |
 | 数据库备份（手工应急） | `docker exec leomall-mysql sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction leomall' > backup_$(date +%F).sql` |
-| 告警送达（B6） | `--profile observability` 含 alertmanager（127.0.0.1:9093）；**上线前必须把 `observability/alertmanager.yml` 的 webhook url 换成真实接收端**，否则告警仍无人可见 |
+| 告警送达（B6） | 已改为 **163 邮件告警**（收件 `13327940927@163.com`，`observability/alertmanager.yml`）。上线前在服务器写入 SMTP 授权码：`observability/secrets/smtp_auth_password`（见同目录 README），然后 `docker compose --profile observability up -d alertmanager`，`docker logs leomall-alertmanager` 应无报错 |
 | 全停 | `docker compose down`（数据在 db/data、leomall/storage、agent-data 卷，不丢） |
 
 ## 7. 2C4G 降级项
@@ -259,15 +320,17 @@ H5 提问后，BFF 返回里应为 `degraded=false`、`model=<模型ID>`；若�
 
 ## 8. 已知边界
 
-- 支付（B1，2026-12-08）：默认 `LEOMALL_PAY_MOCK=true` 演示支付——下单即支付成功、
-  退款只做本地状态流转（payId/refundContent 带 MOCK- 前缀便于对账区分）。
+- 支付（B1，2026-12-17 决策：**内测演示不收款**）：默认 `LEOMALL_PAY_MOCK=true` 演示支付——下单即支付成功、
+  退款只做本地状态流转（payId/refundContent 带 MOCK- 前缀便于对账区分），启动日志会打印 `【内测演示不收款】` 提醒。
   **该模式没有真实资金流，不得对外承诺真实交易**；接真实支付改 `LEOMALL_PAY_MOCK=false`
-  并配齐 `LEOMALL_WX_MCH_ID/MCH_KEY/KEY_PATH`，`LEOMALL_WX_PAY_NOTIFY_URL` 需为公网 HTTPS 地址。
+  并配齐 `LEOMALL_WX_APP_SECRET` / `LEOMALL_WX_MCH_ID` / `LEOMALL_WX_MCH_KEY` / `LEOMALL_WX_KEY_PATH`，
+  `LEOMALL_WX_PAY_NOTIFY_URL` 需为公网 HTTPS 地址（届时还需先完成域名与 HTTPS）。
 - 短信/物流仍为演示配置（`application-core.yml`）。
 - 应用账号口令（B3）：`MYSQL_APP_PASSWORD` 必填强口令；首次初始化由 `db/init-app-user.sh`
   自动覆盖 SQL 里的开发默认值；已初始化的库执行 `sql/migration/20261208_app_user_password.sql`。
 - Redis（H5）：强制 requirepass，`LEOMALL_REDIS_PASSWORD` 必填；`REDIS_URL` 须带口令。
-- HTTPS：有域名后建议在 Nginx 前加 certbot（443 + 证书），并把 `PUBLIC_BASE_URL` 改为 https。
+- HTTPS（2026-12-17）：已改为**公网 IP 证书**方案（无域名）：用 ZeroSSL 给 ECS 公网 IP 签 90 天免费证书，
+  Nginx 切 `NGINX_CONF=leomall-tls.conf`（443 + 80→301 + HSTS）。步骤见下方「HTTPS（公网 IP 证书）」小节。
 - Agent 队列削峰（worker 多进程）默认关闭，单机直跑足够；需要时参考 `agent/docker/docker-compose.yaml`。
 - compose 配置已通过本机 `docker compose config` 语法校验，打包脚本已通过 pwsh 语法解析；
   但未在真实云主机上跑过端到端，首次部署按第 4 节清单逐项核对。
@@ -278,10 +341,15 @@ H5 提问后，BFF 返回里应为 `degraded=false`、`model=<模型ID>`；若�
 deploy/cloud/
 ├── docker-compose.yml      编排：mysql8 + backend + agent + nginx（+可选 redis）
 ├── .env.example            环境变量模板（复制为 .env 填写）
-├── nginx/leomall.conf      入口路由与反代
+├── nginx/leomall.conf      本地 HTTP 入口（listen 80 + 共享片段）
+├── nginx/leomall-tls.conf  生产 HTTPS 入口（443 + 80→301 + ACME 路径），由 NGINX_CONF 选择
+├── nginx/leomall-shared.conf 两种入口共享的路由/限流/SSE/安全头
+├── nginx/certs/            服务器证书目录（fullchain.pem / privkey.pem，不入库不打包）
+├── observability/          Prometheus 规则 + Grafana + alertmanager.yml（163 邮件告警）
+├── observability/secrets/  服务器放 smtp_auth_password（163 授权码），不入库不打包
 ├── leomall/Dockerfile      后端镜像（temurin 8-jre，jar 由打包脚本放入）
 ├── db/conf.d/my.cnf        MySQL 内存调优
 ├── util/package.ps1        开发机一键打包组装
 ├── util/dev.ps1            本地 Docker 编排快捷入口（起/停/状态/日志/重建）
-└── package/                打包产物（git 忽略），整目录上传服务器
+└── package/                打包产物（git 忽略），整目录上传服务器；上传前用 package.ps1 -PurgeLocalArtifacts 清除本地 .env 与运行数据
 ```

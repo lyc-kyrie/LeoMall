@@ -1,0 +1,4 @@
+# 证书与私钥不入库；保留说明文件
+*
+!.gitignore
+!README.md

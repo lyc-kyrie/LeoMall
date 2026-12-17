@@ -67,6 +67,10 @@ gen_code
 id_rsa
 *_rsa
 secrets/
+# 例外：仅允许版本库跟踪部署目录下的机密目录「说明文件」（真实授权码仍被 secrets/.gitignore 忽略）
+!deploy/cloud/observability/secrets/
+!deploy/cloud/observability/secrets/README.md
+!deploy/cloud/observability/secrets/.gitignore
 **/application-local.yml
 
 ### node / frontend ###

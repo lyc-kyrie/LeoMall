@@ -48,11 +48,23 @@
 					</div>
 				</div>
 
+				<!-- F-08：协议同意项（未勾选不允许登录）；链接挂在 /login 白名单路由下，未登录可读 -->
+				<div class="agree_row">
+					<van-checkbox v-model="agree" icon-size="14px" shape="square"></van-checkbox>
+					<span class="agree_text">
+						我已阅读并同意
+						<router-link to="/login/agreement">《用户协议》</router-link>
+						与
+						<router-link to="/login/privacy">《隐私政策》</router-link>
+					</span>
+				</div>
+
 				<!-- 登录按钮：loading 绑定 isLogining，点击调 loginSubmit -->
 				<van-button round block type="danger" :loading="isLogining" @click="loginSubmit">登录</van-button>
 			</md-field-group>
 		</div>
 
+		<div class="text-desc text-center login_footer">内测演示环境 · 不提供真实交易与收款</div>
 		<div class="text-desc text-center login_footer">技术支持: LeoMall</div>
 	</div>
 </template>
@@ -82,6 +94,7 @@ export default {
       password: '',
       visiblePass: false, // 密码是否明文
       isLogining: false,  // 按钮 loading
+      agree: false,       // F-08：是否已阅读并同意用户协议与隐私政策
       userInfo: {}
     };
   },
@@ -120,6 +133,11 @@ export default {
     // 点击入口：置 loading → 校验 → 调 login()
     // 注意 login() 内部是 promise，不会阻塞，所以 isLogining 会在同步流程结束后立刻复位
     loginSubmit() {
+      // F-08：未同意协议不允许登录
+      if (!this.agree) {
+        showFailToast('请先阅读并同意《用户协议》和《隐私政策》');
+        return;
+      }
       this.isLogining = true;
       try {
         this.validate();
@@ -220,6 +238,22 @@ export default {
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-1);
   padding: var(--space-6) var(--space-4);
+}
+
+/* F-08：协议同意行 */
+.agree_row {
+  display: flex;
+  align-items: center;
+  padding: 0 0 var(--space-3);
+  font-size: 12px;
+  color: var(--text-3);
+  .agree_text {
+    margin-left: 6px;
+    line-height: 1.6;
+  }
+  a {
+    color: var(--brand);
+  }
 }
 
 /* 注册/忘记密码链接行：两端对齐 */
