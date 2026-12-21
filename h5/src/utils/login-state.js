@@ -19,9 +19,48 @@ import { showFailToast } from 'vant';
 const TOKEN_KEY = 'Authorization';
 const AUTH_PATH = '/login';
 
-/** 是否持有 token。只判断存在性，不校验有效性（有效性由服务端判定） */
+/**
+ * 解析 JWT payload（仅用于前端读取 exp，不做验签；签名/吊销仍由服务端校验）。
+ * 畸形 token / 非三段式 / 非法 base64 返回 null。
+ */
+function parseJwtPayload(token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const binary = window.atob(padded);
+    // payload 可能含 UTF-8 字符，先按字节还原再转百分比编码
+    const json = decodeURIComponent(
+      Array.prototype.map
+        .call(binary, ch => '%' + ('00' + ch.charCodeAt(0).toString(16)).slice(-2))
+        .join('')
+    );
+    return JSON.parse(json);
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * 是否持有「未过期」的 token。
+ * 后端 JWT 有效期为 2 小时（JwtHelper.createToken），localStorage 不会自动过期：
+ * 若只判存在性，过期 token 会让路由守卫误放行；首页 /home/index 是公开接口
+ * （过期 token 被 @LoginUser 解析为 null 仍返回 errno=0），于是表现为
+ * 「首次输入 URL 直接进首页，点购物车/我的等需要登录的接口才被 501 弹回登录页」。
+ * 发现了过期/畸形 token 时顺手清掉，避免反复携带无效凭证。
+ * 注意：这里只做前端体验层拦截（不验签名），真正的鉴权仍在服务端 @LoginUser。
+ */
 export function isLoggedIn() {
-  return !!window.localStorage.getItem(TOKEN_KEY);
+  const token = window.localStorage.getItem(TOKEN_KEY);
+  if (!token) return false;
+  const payload = parseJwtPayload(token);
+  const exp = payload && typeof payload.exp === 'number' ? payload.exp : 0;
+  if (!exp || exp * 1000 <= Date.now()) {
+    clearAuth();
+    return false;
+  }
+  return true;
 }
 
 /** 清掉登录凭证。avatar / nickName 保留，避免"我的"页头像昵称跟着闪空 */
