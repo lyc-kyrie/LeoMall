@@ -10,3 +10,9 @@
 #   结合 Boot 4 迁移完成修复与 SSE 回归复测。
 CVE-2026-47884 exp:2027-03-31
 CVE-2026-47890 exp:2027-03-31
+#
+# CVE-2022-41404（HIGH，Trivy 状态 affected，无修复版本）：ini4j 0.5.4 由
+# com.qcloud:cos_api → tencentcloud-sdk-java-kms 传递引入，仅用于解析 SDK 本地 INI 配置，
+# 不解析外部不可信输入；已在 leomall-core 的 cos_api 依赖中排除 ini4j，本豁免用于兜底
+# 父 POM 依赖管理视角的扫描命中；到期复评或随 cos_api 升级移除。
+CVE-2022-41404 exp:2027-03-31
