@@ -1,0 +1,12 @@
+# C2：Trivy 依赖安全门禁风险接受清单（2026-12-21，首次 Trivy 实际执行后建立）
+# 仅登记「当前 Spring Boot 3.5.x / Spring Framework 6.2.x 无修复版本」的 CVE，
+# 到期必须复评；待 Spring Boot 4.x 迁移（上线评审 v2 P1）合入后应删除对应条目。
+#
+# CVE-2026-47884（CRITICAL）：Spring Framework spring-webmvc XsltView 路径限制缺陷可致 RCE，
+#   修复版本仅 Spring Framework 7.0.9（6.2.x 无修复）。本项目为 REST/JSON 服务，
+#   未配置 XsltView / XML 视图解析器，不具备该触发面。
+# CVE-2026-47890（CRITICAL）：Spring Framework spring-webmvc SSE 流场景缺陷，修复仅 7.0.9。
+#   本项目仅在 Agent 对话流式接口使用 SseEmitter；无鉴权绕过证据，但需在对外灰度前
+#   结合 Boot 4 迁移完成修复与 SSE 回归复测。
+CVE-2026-47884 exp:2027-03-31
+CVE-2026-47890 exp:2027-03-31
