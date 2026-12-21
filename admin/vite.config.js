@@ -1,9 +1,10 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import { createSvgIconsPlugin } from 'vite-plugin-svg-icons'
+import { svgSpritePlugin } from './plugins/svg-sprite'
 import path from 'path'
 
-// 阶段2D-4a：webpack/vue-cli → Vite5（与 h5 同基线）
+// 阶段2D-4a：webpack/vue-cli → Vite（与 h5 同基线）
+// 2026-12-21 依赖治理：vite-plugin-svg-icons 失维护且传递链带 CVE，换本地 sprite 插件（svgo 直连）
 export default defineConfig({
   // 部署在 nginx 的 /admin/ 子路径下：资源必须相对引用，
   // 否则产物里的 /assets/... 会落到站点根（h5 目录）导致 404、页面空白。
@@ -11,7 +12,7 @@ export default defineConfig({
   base: './',
   plugins: [
     vue(),
-    createSvgIconsPlugin({
+    svgSpritePlugin({
       iconDirs: [path.resolve(process.cwd(), 'src/icons/svg')],
       symbolId: 'icon-[name]'
     })

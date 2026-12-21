@@ -49,7 +49,9 @@ TEMPLATE = '''<?xml version="1.0" encoding="UTF-8"?>
               <stringProp name="Header.value">${{token}}</stringProp>
             </elementProp>
             <elementProp name="" elementType="Header">
-              <stringProp name="Header.name">X-Forwarded-For</stringProp>
+              <!-- N5：后端改用 IpUtil 可信代理边界，直连压测(回环对端)经 X-Real-IP 注入模拟 IP；
+                   X-Forwarded-For 不再被无条件信任 -->
+              <stringProp name="Header.name">X-Real-IP</stringProp>
               <stringProp name="Header.value">${{ip}}</stringProp>
             </elementProp>
           </collectionProp>

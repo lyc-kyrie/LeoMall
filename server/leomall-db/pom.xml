@@ -37,6 +37,13 @@
             <artifactId>druid-spring-boot-3-starter</artifactId>
         </dependency>
 
+        <!-- C3 观察项：Druid 连接池指标经 Micrometer 暴露到 Prometheus（版本由 Boot BOM 管理）。
+             没有 MeterRegistry 的环境（纯单测）MeterBinder 不会被调用，自动无副作用。 -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+        </dependency>
+
         <!-- T1：容器化集成测试基类（仅 test 作用域） -->
         <dependency>
             <groupId>com.leomall</groupId>

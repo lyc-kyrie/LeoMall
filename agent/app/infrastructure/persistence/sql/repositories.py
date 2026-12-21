@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """关系库持久化实现（SQLAlchemy 2.0 async）
 
-当前只验证与交付 sqlite+aiosqlite（零外部依赖，开箱即用）。
-要换 MySQL / PostgreSQL：装上对应异步驱动（aiomysql / asyncpg）并把 DATABASE_URL
-改成该驱动即可，仓储代码不需要改；但本仓未验证过那些驱动的特有行为。
+已验证 sqlite+aiosqlite（零外部依赖，开箱即用）与 mysql+asyncmy（生产形态，
+驱动随 pyproject 安装，表结构走 Alembic 迁移）。仓储代码与驱动无关，
+换 PostgreSQL 等只需装对应异步驱动并改 DATABASE_URL。
 
 实现四个领域端口：SessionStore / ConversationStore / OrderRepository / PreferenceStore。
 domain 与 application 不感知本模块的存在，替换存储只改组装根。
@@ -82,8 +82,34 @@ def create_engine(database_url: str) -> AsyncEngine:
     )
 
 
-async def bootstrap_schema(engine: AsyncEngine) -> None:
-    """幂等建表 + 轻量列迁移。生产环境应改用 Alembic 迁移。"""
+async def bootstrap_schema(engine: AsyncEngine, *, bootstrap: bool = True) -> None:
+    """建表/校验入口。
+
+    bootstrap=True（dev/测试默认）：幂等 create_all + 轻量列迁移。
+    bootstrap=False（生产，DB_BOOTSTRAP=0）：只校验表齐全，缺表抛错由组装根降级；
+    DDL 一律走 Alembic（migrations/，alembic upgrade head）。
+    """
+    if not bootstrap:
+        async with engine.connect() as conn:
+            def _check(sync_conn) -> None:  # noqa: ANN001
+                inspector = inspect(sync_conn)
+                missing = [
+                    table.name
+                    for table in Base.metadata.sorted_tables
+                    if not inspector.has_table(table.name)
+                ]
+                if missing:
+                    raise RuntimeError(
+                        f"缺少数据表 {missing}：请先在目标库执行 alembic upgrade head"
+                        "（生产口径 DB_BOOTSTRAP=0 不自动建表）",
+                    )
+
+            await conn.run_sync(_check)
+        logger.info(
+            "数据库表结构校验通过（%s，DB_BOOTSTRAP=0 只读校验）",
+            engine.url.get_backend_name(),
+        )
+        return
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 

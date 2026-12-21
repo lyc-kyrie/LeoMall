@@ -73,9 +73,13 @@ class Settings:
     llm_max_retries: int = 2  # 瞬时故障重试次数（指数退避）
     # ---- 四期：存储 ----
     # 默认 SQLite（零外部依赖，落在 DATA_DIR/leomall.db）。
-    # 换服务型数据库需自行装异步驱动（aiomysql / asyncpg）并改此 URL，本仓未验证。
+    # 生产形态：DATABASE_URL=mysql+asyncmy://...（驱动已随 pyproject 安装），
+    # 表结构由 Alembic 迁移管理（migrations/），并设 DB_BOOTSTRAP=0 只校验不建表。
     # 特殊值 "file" = 退回三期的 JSON 文件存储（无数据库）
     database_url: str = ""
+    # True（默认）= 启动时 create_all 幂等建表（dev/测试便利）；
+    # False = 只校验表齐全，缺表报错降级，DDL 一律走 alembic upgrade head（生产口径）
+    db_bootstrap: bool = True
     # ---- 四期：Redis 缓存 ----
     redis_url: str = ""  # 空 = 全部缓存能力关闭（零外部依赖）
     semantic_cache_enabled: bool = True  # Redis 可用时是否开启语义缓存
@@ -180,6 +184,7 @@ def load_settings() -> Settings:
             or os.getenv("MYSQL_URL")
             or f"sqlite+aiosqlite:///{data_dir / 'leomall.db'}"
         ),
+        db_bootstrap=os.getenv("DB_BOOTSTRAP", "1") not in ("0", "false", "False"),
         redis_url=os.getenv("REDIS_URL", ""),
         # 布尔开关统一按 "0/false/False" 判否，其余任何值都算开
         semantic_cache_enabled=os.getenv("SEMANTIC_CACHE_ENABLED", "1") not in ("0", "false", "False"),

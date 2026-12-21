@@ -287,7 +287,9 @@ CREATE TABLE `leomall_coupon_user` (
   `update_time` datetime DEFAULT NULL COMMENT '更新时间',
   `deleted` tinyint(1) DEFAULT '0' COMMENT '逻辑删除',
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_claim_id` (`claim_id`)
+  UNIQUE KEY `uk_claim_id` (`claim_id`),
+  KEY `idx_user_coupon` (`user_id`,`coupon_id`,`deleted`),
+  KEY `idx_coupon_deleted` (`coupon_id`,`deleted`)
 ) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COMMENT='优惠券用户使用表';
 /*!40101 SET character_set_client = @saved_cs_client */;
 

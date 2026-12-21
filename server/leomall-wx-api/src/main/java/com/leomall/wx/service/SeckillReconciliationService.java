@@ -141,6 +141,12 @@ public class SeckillReconciliationService {
             // DB 无记录 -> REDIS_ONLY，判断超时/重试耗尽
             long ageSeconds = (now - ts) / 1000;
             if (ageSeconds > timeoutSeconds || retry >= maxRetry) {
+                // 回滚/告警前的单条复核（C3 soak 观察项）：全量快照与消费端落库/确认存在毫秒级时序差，
+                // 快照里「DEDUCTED 且 DB 无记录」的 claim 此刻可能已落库并确认。先按 claimId 复核
+                // 流水现状与 DB 单条记录，已收敛则不再回滚、不再告警；确认仍超时才执行回滚。
+                if (convergedOnRecheck(couponId, claimId, userId, retry)) {
+                    continue;
+                }
                 long rolled = seckillRedisOperator.rollback(couponId, userId, claimId);
                 reconciliationLogService.add(couponId, claimId, userId,
                         SeckillRedisOperator.FLOW_DEDUCTED, LeomallReconciliationLog.DB_MISSING,
@@ -152,8 +158,11 @@ public class SeckillReconciliationService {
                 continue;
             }
 
-            // 未超时且重试未耗尽：指数退避(base*(2^n-1) 累计)，未到下次重投时间则跳过
-            long backoffSeconds = backoffBase * ((1L << Math.min(retry, 30)) - 1);
+            // 未超时且重试未耗尽：指数退避(base*(2^n-1) 累计)，未到下次重投时间则跳过。
+            // N6：最小账龄守卫——retry=0 时退避公式值为 0，burst 期间会把尚在消费途中的
+            // 流水立即重投（压测观察到冗余 REDRIVE）；任何重投至少等待 minRedriveAgeSeconds
+            long backoffSeconds = Math.max(reconcileProperties.getMinRedriveAgeSeconds(),
+                    backoffBase * ((1L << Math.min(retry, 30)) - 1));
             if (ageSeconds < backoffSeconds) {
                 continue;
             }
@@ -167,16 +176,67 @@ public class SeckillReconciliationService {
 
         // DB_ONLY：数据库有领取记录但 Redis 无扣减流水(异常，需人工介入)
         for (SeckillClaimRecord r : records) {
-            if (!flowClaimIds.contains(r.getClaimId())) {
-                reconciliationLogService.add(couponId, r.getClaimId(), r.getUserId(),
-                        LeomallReconciliationLog.REDIS_MISSING, LeomallReconciliationLog.DB_EXISTS,
-                        LeomallReconciliationLog.DIFF_DB_ONLY, LeomallReconciliationLog.ACTION_NONE,
-                        0, "DB_ONLY异常:数据库有领取记录但Redis无扣减流水");
-                alertService.alert(AlertService.LEVEL_WARN,
-                        "对账发现DB_ONLY claimId=" + r.getClaimId() + ",couponId=" + couponId
-                                + ",userId=" + r.getUserId());
+            if (flowClaimIds.contains(r.getClaimId())) {
+                continue;
             }
+            // 告警前的单条复核（C3 soak 观察项）：流水快照（先读）与 DB 全量读（后读）之间存在时间窗，
+            // 期间新扣减的 claim 会被瞬态误判为 DB_ONLY。按 claimId 复核流水现状：
+            //   DEDUCTED -> 推进 CONFIRMED（收敛）；CONFIRMED -> 已收敛；仅缺失或已回滚才告警。
+            String flowStatus = seckillRedisOperator.getFlowStatus(couponId, r.getClaimId());
+            if (SeckillRedisOperator.FLOW_DEDUCTED.equals(flowStatus)) {
+                seckillRedisOperator.markConfirmed(couponId, r.getClaimId());
+                reconciliationLogService.add(couponId, r.getClaimId(), r.getUserId(),
+                        SeckillRedisOperator.FLOW_DEDUCTED, LeomallReconciliationLog.DB_EXISTS,
+                        LeomallReconciliationLog.DIFF_MATCHED, LeomallReconciliationLog.ACTION_NONE,
+                        0, "单条复核确认:快照未见流水，复核流水在(DEDUCTED→CONFIRMED)");
+                continue;
+            }
+            if (SeckillRedisOperator.FLOW_CONFIRMED.equals(flowStatus)) {
+                reconciliationLogService.add(couponId, r.getClaimId(), r.getUserId(),
+                        SeckillRedisOperator.FLOW_CONFIRMED, LeomallReconciliationLog.DB_EXISTS,
+                        LeomallReconciliationLog.DIFF_MATCHED, LeomallReconciliationLog.ACTION_NONE,
+                        0, "单条复核确认:快照未见流水，复核流水已CONFIRMED");
+                continue;
+            }
+            reconciliationLogService.add(couponId, r.getClaimId(), r.getUserId(),
+                    LeomallReconciliationLog.REDIS_MISSING, LeomallReconciliationLog.DB_EXISTS,
+                    LeomallReconciliationLog.DIFF_DB_ONLY, LeomallReconciliationLog.ACTION_NONE,
+                    0, flowStatus == null
+                            ? "DB_ONLY异常:数据库有领取记录但Redis无扣减流水(已单条复核)"
+                            : "DB_ONLY异常:数据库有领取记录但流水已回滚(已单条复核)");
+            alertService.alert(AlertService.LEVEL_WARN,
+                    "对账发现DB_ONLY claimId=" + r.getClaimId() + ",couponId=" + couponId
+                            + ",userId=" + r.getUserId());
         }
+    }
+
+    /**
+     * REDIS_ONLY 回滚/告警前的单条复核：只对「快照为 DEDUCTED 且 DB 无记录」的 claim 调用。
+     *
+     * @return true = 复核后已收敛（流水已 CONFIRMED，或流水仍 DEDUCTED 但 DB 单条记录已落库并已推进确认），
+     *         本次不回滚、不告警；false = 复核后仍为异常（流水缺失/已回滚/仍是 DEDUCTED 且 DB 无记录），
+     *         按既有流程回滚并告警。
+     */
+    private boolean convergedOnRecheck(Integer couponId, Long claimId, Integer userId, int retry) {
+        String status = seckillRedisOperator.getFlowStatus(couponId, claimId);
+        if (SeckillRedisOperator.FLOW_CONFIRMED.equals(status)) {
+            return true;
+        }
+        if (!SeckillRedisOperator.FLOW_DEDUCTED.equals(status)) {
+            // 已回滚（回滚幂等，重跑仍应告警）或流水缺失（归档/异常，DB 若有记录属资损）：
+            // 均保持原流程，不回滚前静默丢弃。
+            return false;
+        }
+        SeckillClaimRecord rec = seckillClaimService.findByClaimId(claimId);
+        if (rec == null) {
+            return false;
+        }
+        seckillRedisOperator.markConfirmed(couponId, claimId);
+        reconciliationLogService.add(couponId, claimId, userId,
+                SeckillRedisOperator.FLOW_DEDUCTED, LeomallReconciliationLog.DB_EXISTS,
+                LeomallReconciliationLog.DIFF_MATCHED, LeomallReconciliationLog.ACTION_NONE,
+                retry, "单条复核确认:快照未见DB记录，复核已落库(DEDUCTED→CONFIRMED)");
+        return true;
     }
 
     private static long parseLong(String s, long def) {

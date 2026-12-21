@@ -24,6 +24,54 @@ groups:
           summary: "5xx 占比超过 5%"
           description: "近 5 分钟 5xx 比例 {{ $value | humanizePercentage }}，先看 error 日志与 traceId。"
 
+  # A4（2026-12-21）：SLO 与容量阈值，依据 docs/acceptance/loadtest-2026-12-21.md
+  # （C3 压测 + §8 补测）。阈值口径见 deploy/cloud/README.md「SLO 与告警阈值」。
+  - name: leomall-slo
+    rules:
+      # SLO：秒杀 claim 服务端 P99 ≤ 100ms（10min soak@≈188rps 实测 71ms；同机突发 2000 并发缓坡 p99 ≤15ms）
+      - alert: LeomallSeckillClaimLatencyHigh
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le) (rate(http_server_requests_seconds_bucket{uri="/leomall/wx/seckill/claim/{couponId}",status="200"}[5m]))) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "秒杀 claim 服务端 P99 超过 100ms"
+          description: "近 5 分钟 claim P99={{ $value | printf \"%.3f\" }}s（SLO≤0.1s）。先看后端 CPU（单请求≈13ms）与 DB 池 waiting；若为突发流量优先看 nginx 边缘限流是否生效（按 status=200 统计，不含 429/401）。"
+
+      # 容量预警：Tomcat 工作线程接近上限（模板 threads.max=400）——线程打满后新请求排队
+      - alert: LeomallTomcatThreadsHigh
+        expr: |
+          max(tomcat_threads_busy_threads{name=~"http-nio-.*"})
+            / clamp_min(max(tomcat_threads_config_max_threads{name=~"http-nio-.*"}), 1) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tomcat 工作线程占用超过 85%"
+          description: "busy/max={{ $value | humanizePercentage }} 持续 5 分钟：单请求≈13ms CPU、本机 16 核持续上限≈850–1000 rps，先确认是流量突增还是下游变慢（DB/Redis/Kafka）。"
+
+      # 容量预警：Druid 连接池出现等待线程（max=50），往往是慢 SQL/长事务/连接泄漏
+      - alert: LeomallDruidPoolWaiting
+        expr: max(druid_pool_waiting) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "DB 连接池出现等待线程"
+          description: "druid_pool_waiting={{ $value }} 持续 2 分钟（max=50）：查慢 SQL（Druid stat filter ≥2s 打 WARN）与长事务/连接占用。"
+
+      # 容量预警：Druid 活跃连接接近上限
+      - alert: LeomallDruidPoolActiveHigh
+        expr: max(druid_pool_active) / clamp_min(max(druid_pool_max), 1) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "DB 连接池活跃率超过 85%"
+          description: "active/max={{ $value | humanizePercentage }} 持续 5 分钟：先看慢 SQL 与连接池等待（druid_pool_waiting），必要时评估池扩容或 SQL 优化。"
+
   - name: leomall-business
     rules:
       - alert: LeomallZeroAmountOrder

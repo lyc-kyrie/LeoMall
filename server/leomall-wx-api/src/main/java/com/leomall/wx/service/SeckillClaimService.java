@@ -64,6 +64,17 @@ public class SeckillClaimService {
             return;
         }
 
+        // N8（C3 soak 发现的资损竞态）：消费积压超过 claim-timeout 时，对账会回滚在途
+        // claim（Redis 库存回补、限领计数 -1、流水 ROLLED_BACK）。迟到消息若继续落库，
+        // 会发出「幽灵券」：用户持有券但 result=FAILED、Redis 库存已回补 -> 超卖。
+        // 流水已回滚则丢弃迟到消息，与 result/对账终态保持一致。
+        // 流水不存在（活动结束归档后）时放行，沿用既有幂等链路兜底。
+        String flowStatus = seckillRedisOperator.getFlowStatus(couponId, claimId);
+        if (SeckillRedisOperator.FLOW_ROLLED_BACK.equals(flowStatus)) {
+            logger.warn("流水已回滚，丢弃迟到消息 claimId=" + claimId + ", couponId=" + couponId);
+            return;
+        }
+
         // 分布式锁：防止同一用户并发重复领取(限领已在 Lua 保证，此处为兜底)
         String lockKey = "leomall:lock:seckill:claim:" + userId;
         String token = stateStore.tryLock(lockKey, Duration.ofSeconds(10));

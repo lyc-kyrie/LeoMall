@@ -63,6 +63,13 @@
 		    <artifactId>java-jwt</artifactId>
 		</dependency>
 
+        <!-- T4：资损回归自动化——Testcontainers 集成测试基类（仅 test 作用域） -->
+        <dependency>
+            <groupId>com.leomall</groupId>
+            <artifactId>leomall-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
     </dependencies>
 
     <build>

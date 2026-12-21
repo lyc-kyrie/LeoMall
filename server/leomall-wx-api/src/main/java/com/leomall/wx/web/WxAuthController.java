@@ -21,6 +21,7 @@ import com.leomall.wx.dto.UserInfo;
 import com.leomall.wx.dto.UserToken;
 import com.leomall.wx.dto.WxLoginInfo;
 import com.leomall.wx.service.CaptchaCodeManager;
+import com.leomall.wx.service.TokenRevocationService;
 import com.leomall.wx.service.UserTokenManager;
 import com.leomall.core.util.IpUtil;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -63,6 +64,10 @@ public class WxAuthController {
     /** O2：用户端登录失败计数（scope=wx，与短信验证码风控互补） */
     @Autowired
     private LeomallMetrics metrics;
+
+    /** B4-3（M1）：改密后写入吊销键，旧 token 立即失效 */
+    @Autowired
+    private TokenRevocationService tokenRevocationService;
 
     /**
      * 账号登录
@@ -430,6 +435,8 @@ public class WxAuthController {
         if (userService.updateById(user) == 0) {
             return ResponseUtil.updatedDataFailed();
         }
+        // B4-3（M1）：改密成功后吊销该用户此前签发的全部 token（iat <= 吊销时刻一律拒绝，2h 后键自动过期）
+        tokenRevocationService.revoke(user.getId());
 
         return ResponseUtil.ok();
     }

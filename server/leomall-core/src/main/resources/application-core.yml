@@ -57,6 +57,8 @@ leomall:
     fixed-delay: 30000        # 对账任务间隔(毫秒)
     max-retry: 3              # 单笔异常最大重投次数
     backoff-base-seconds: 5   # 指数退避基数(秒)
+    # N6：重投最小账龄(秒)，消除 retry=0 退避为 0 导致的 burst 期冗余重投
+    min-redrive-age-seconds: ${LEOMALL_RECONCILE_MIN_REDRIVE_AGE_SECONDS:5}
   alert:
     enabled: true             # [ALERT] 结构化告警日志
 

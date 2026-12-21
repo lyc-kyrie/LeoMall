@@ -10,10 +10,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import statistics
 import time
 
 import httpx
+from dotenv import load_dotenv
+
+# 与 BFF AgentGateway 同一契约：配置了 INTERNAL_API_TOKEN 时 /commerce/* 强制校验
+# X-Internal-Token。从进程环境或 agent/.env 读取，避免把凭据写进脚本。
+load_dotenv()
+INTERNAL_TOKEN = os.getenv("INTERNAL_API_TOKEN", "")
 
 # 混合负载：检索型（只读、快）与交易型（含确认、慢）按 8:2 取样
 SEARCH_QUERIES = [
@@ -50,7 +57,8 @@ async def _one_intent(client: httpx.AsyncClient, i: int) -> tuple[bool, float]:
 async def _run_stage(base_url: str, concurrency: int) -> None:
     # timeout 要大于单意图端到端最坏耗时，否则测的是客户端超时不是服务端能力
     limits = httpx.Limits(max_connections=concurrency + 10, max_keepalive_connections=concurrency)
-    async with httpx.AsyncClient(base_url=base_url, timeout=120.0, limits=limits) as client:
+    headers = {"X-Internal-Token": INTERNAL_TOKEN} if INTERNAL_TOKEN else {}
+    async with httpx.AsyncClient(base_url=base_url, timeout=120.0, limits=limits, headers=headers) as client:
         wall_start = time.monotonic()
         results = await asyncio.gather(*[_one_intent(client, i) for i in range(concurrency)])
         wall = time.monotonic() - wall_start

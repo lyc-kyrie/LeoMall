@@ -164,7 +164,7 @@ class Container:
         """建表 / 建向量库 / 建知识库。任一失败只告警，对应能力降级但服务可用。"""
         if self.db_engine is not None:
             try:
-                await bootstrap_schema(self.db_engine)
+                await bootstrap_schema(self.db_engine, bootstrap=self.settings.db_bootstrap)
             except Exception as err:  # noqa: BLE001
                 logger.warning("数据库建表失败，持久化能力不可用：%s", err)
         if isinstance(self.task_queue, RedisStreamTaskQueue):

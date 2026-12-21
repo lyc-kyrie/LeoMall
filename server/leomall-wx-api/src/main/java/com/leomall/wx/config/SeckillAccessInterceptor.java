@@ -2,10 +2,11 @@ package com.leomall.wx.config;
 
 import com.leomall.core.ratelimit.FixedWindowRateLimiter;
 import com.leomall.core.seckill.SeckillProperties;
+import com.leomall.core.util.IpUtil;
 import com.leomall.core.util.JacksonUtil;
 import com.leomall.core.util.ResponseUtil;
 import com.leomall.wx.annotation.support.LoginUserHandlerMethodArgumentResolver;
-import com.leomall.wx.service.UserTokenManager;
+import com.leomall.wx.service.TokenRevocationService;
 import com.leomall.wx.util.WxResponseCode;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -26,18 +27,21 @@ public class SeckillAccessInterceptor implements HandlerInterceptor {
 
     private final FixedWindowRateLimiter rateLimiter;
     private final SeckillProperties properties;
+    private final TokenRevocationService tokenRevocationService;
 
-    public SeckillAccessInterceptor(FixedWindowRateLimiter rateLimiter, SeckillProperties properties) {
+    public SeckillAccessInterceptor(FixedWindowRateLimiter rateLimiter, SeckillProperties properties,
+                                    TokenRevocationService tokenRevocationService) {
         this.rateLimiter = rateLimiter;
         this.properties = properties;
+        this.tokenRevocationService = tokenRevocationService;
     }
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler)
             throws Exception {
-        // 1.访问令牌前置校验：无有效登录用户直接拒绝
+        // 1.访问令牌前置校验（B4-3：验签 + 吊销校验，与 @LoginUser 解析器同源）：无有效登录用户直接拒绝
         String token = request.getHeader(LoginUserHandlerMethodArgumentResolver.LOGIN_TOKEN_KEY);
-        Integer userId = token == null || token.isEmpty() ? null : UserTokenManager.getUserId(token);
+        Integer userId = token == null || token.isEmpty() ? null : tokenRevocationService.resolveUserId(token);
         if (userId == null) {
             writeJson(response, 401, ResponseUtil.unlogin());
             return false;
@@ -73,18 +77,13 @@ public class SeckillAccessInterceptor implements HandlerInterceptor {
         response.getWriter().write(JacksonUtil.toJson(body));
     }
 
-    /** 解析客户端真实 IP，兼容 Nginx 反向代理场景 */
+    /**
+     * 解析客户端真实 IP（N5）：委托 IpUtil 的可信代理边界——
+     * 仅当直连对端是回环/内网代理时才读取 X-Real-IP / X-Forwarded-For，
+     * 后端端口被直接访问时一律使用 TCP 对端地址。
+     * 原实现无条件信任 XFF 首段，攻击者伪造 XFF 即可绕过 IP 维度限流。
+     */
     private String getClientIp(HttpServletRequest request) {
-        String ip = request.getHeader("X-Forwarded-For");
-        if (ip != null && !ip.isEmpty() && !"unknown".equalsIgnoreCase(ip)) {
-            // 多级代理时取第一个非 unknown 的 IP
-            int idx = ip.indexOf(',');
-            return idx > 0 ? ip.substring(0, idx).trim() : ip.trim();
-        }
-        ip = request.getHeader("X-Real-IP");
-        if (ip != null && !ip.isEmpty() && !"unknown".equalsIgnoreCase(ip)) {
-            return ip.trim();
-        }
-        return request.getRemoteAddr();
+        return IpUtil.getIpAddr(request);
     }
 }

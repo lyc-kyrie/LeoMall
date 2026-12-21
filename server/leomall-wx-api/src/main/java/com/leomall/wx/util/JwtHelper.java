@@ -79,25 +79,40 @@ public class JwtHelper {
 		return null;
 	}
 
-	public Integer verifyTokenAndGetUserId(String token) {
+	/**
+	 * 验签并返回已解析的 JWT（B4-3：调用方需要 iat 做吊销判断）。
+	 * 签名不合法/过期/畸形 token 一律返回 null，不抛异常。
+	 */
+	public DecodedJWT verifyToken(String token) {
+		if (token == null || token.isEmpty()) {
+			return null;
+		}
 		try {
 		    Algorithm algorithm = Algorithm.HMAC256(secret());
 		    JWTVerifier verifier = JWT.require(algorithm)
 		        .withIssuer(ISSUSER)
 		        .withAudience(AUDIENCE)
 		        .build();
-		    DecodedJWT jwt = verifier.verify(token);
-		    Map<String, Claim> claims = jwt.getClaims();
-		    Claim claim = claims.get("userId");
-		    if (claim == null || claim.isNull()) {
-		    	return 0;
-		    }
-		    return claim.asInt();
+		    return verifier.verify(token);
 		} catch (JWTVerificationException exception){
 //			exception.printStackTrace();
+		} catch (IllegalArgumentException exception) {
+			// 空串/畸形 Authorization 头：auth0 可能抛 IllegalArgumentException，统一按无效处理
 		}
+		return null;
+	}
 
-		return 0;
+	public Integer verifyTokenAndGetUserId(String token) {
+		DecodedJWT jwt = verifyToken(token);
+		if (jwt == null) {
+			return 0;
+		}
+		Map<String, Claim> claims = jwt.getClaims();
+		Claim claim = claims.get("userId");
+		if (claim == null || claim.isNull()) {
+			return 0;
+		}
+		return claim.asInt();
 	}
 
 	public  Date getAfterDate(Date date, int year, int month, int day, int hour, int minute, int second){

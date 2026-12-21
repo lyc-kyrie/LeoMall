@@ -4,8 +4,8 @@
 四期落库范围：对话记录 + 会话状态 + 订单 + 买家偏好。
 商品目录不落库（会牵动向量建库与评测事实表构造，留后续）。
 
-建表策略：启动时用 `create_all` 幂等建表。生产环境应换成 Alembic 迁移
-（本项目为教学工程，避免引入迁移目录的额外复杂度）。
+建表策略：dev/测试启动时 `create_all` 幂等建表（DB_BOOTSTRAP=1 默认）；
+生产设 DB_BOOTSTRAP=0 只校验不建表，DDL 走 Alembic（migrations/，首版 0001 与本文件对齐）。
 
 自增主键用 `BigInteger().with_variant(Integer, "sqlite")`：SQLite 的 AUTOINCREMENT
 只能用于 INTEGER PRIMARY KEY，不做 variant 则单测无法用内存库跑真实 SQL。

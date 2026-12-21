@@ -20,6 +20,9 @@ services:
   mysql:
     image: mysql:8.0
     container_name: leomall-mysql
+    # 仅绑定宿主机回环，配合 SSH 隧道给本机图形客户端用；绝不对公网暴露 3306
+    ports:
+      - "127.0.0.1:3306:3306"
     command:
       --character-set-server=utf8mb4
       --collation-server=utf8mb4_unicode_ci
@@ -29,6 +32,10 @@ services:
       # B3：应用账号口令必填（无默认值）；zz-init-app-user.sh 在初始化 SQL 之后
       # 用该值 ALTER USER，覆盖 leomall.sql 里的开发默认口令 123456
       MYSQL_APP_PASSWORD: ${MYSQL_APP_PASSWORD:?请在 .env 设置 MYSQL_APP_PASSWORD（强口令，勿用 123456）}
+      # B1：Agent 独立库账号口令（必填强口令）；zz-init-agent-db.sh 首次初始化时
+      # 建 leomall_agent schema + 最小权限账号；已初始化的数据卷执行
+      # sql/migration/20261221_agent_db.sql 手工建库建账号
+      MYSQL_AGENT_PASSWORD: ${MYSQL_AGENT_PASSWORD:?请在 .env 设置 MYSQL_AGENT_PASSWORD（强口令，勿用 123456）}
       TZ: Asia/Shanghai
     volumes:
       - ./db/data:/var/lib/mysql
@@ -51,6 +58,14 @@ services:
     environment:
       TZ: Asia/Shanghai
       JAVA_OPTS: ${JAVA_OPTS:--Xms512m -Xmx1g}
+      # C3 容量调优（2026-12-21 实测，docs/acceptance/loadtest-2026-12-21.md §3）：
+      # Tomcat 默认 accept-count=100 / threads.max=200 / max-connections=8192 在突发连接下会丢 SYN；
+      # 默认取调优值（可用 .env 同名变量覆盖）。均为 Spring 松绑定环境变量，无需改 jar 内配置。
+      SERVER_TOMCAT_ACCEPT_COUNT: ${SERVER_TOMCAT_ACCEPT_COUNT:-1000}
+      SERVER_TOMCAT_THREADS_MAX: ${SERVER_TOMCAT_THREADS_MAX:-400}
+      SERVER_TOMCAT_MAX_CONNECTIONS: ${SERVER_TOMCAT_MAX_CONNECTIONS:-10000}
+      # 打开 Tomcat MBean 注册后 /actuator/prometheus 才有 tomcat_threads_* / tomcat_connections_* 指标
+      SERVER_TOMCAT_MBEANREGISTRY_ENABLED: ${SERVER_TOMCAT_MBEANREGISTRY_ENABLED:-true}
       # 环境变量优先级最高，直接覆盖 jar 内 application-db.yml 的 localhost 连接串
       SPRING_DATASOURCE_DRUID_URL: jdbc:mysql://mysql:3306/leomall?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&verifyServerCertificate=false&useSSL=false
       SPRING_DATASOURCE_DRUID_PASSWORD: ${MYSQL_APP_PASSWORD:?请在 .env 设置 MYSQL_APP_PASSWORD（强口令，勿用 123456）}
@@ -135,12 +150,22 @@ services:
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-v4}
+      # 队列双进程形态必须指向 Qdrant 服务端（本地嵌入式存储有目录锁，API+worker 不能共享）；
+      # 不配 QDRANT_URL 时 API 用本地嵌入式、worker 默认走 qdrant 服务，互不冲突
+      QDRANT_URL: ${QDRANT_URL:-}
       # 不配 REDIS_URL = 无缓存无队列，意图在 API 进程内直跑（单机推荐形态）
       REDIS_URL: ${REDIS_URL:-}
       # 队列削峰：--profile queue 启动 worker 后在 .env 设 QUEUE_ENABLED=1
       QUEUE_ENABLED: ${QUEUE_ENABLED:-0}
       # 熔断状态跨实例共享（需 REDIS_URL）
       BREAKER_SHARED: ${BREAKER_SHARED:-0}
+      # B1：数据面切 MySQL——独立 schema leomall_agent + 最小权限账号（不与商城主库混表）
+      DATABASE_URL: mysql+asyncmy://leomall_agent:${MYSQL_AGENT_PASSWORD:?请在 .env 设置 MYSQL_AGENT_PASSWORD}@mysql:3306/leomall_agent?charset=utf8mb4
+      # 生产口径：启动只校验表齐全，DDL 走 alembic upgrade head（容器内执行）
+      DB_BOOTSTRAP: "0"
+    depends_on:
+      mysql:
+        condition: service_healthy
     volumes:
       # 整目录 bind mount（含商品快照 leomall_catalog.json 与会话数据）；避免命名卷+单文件叠加挂载在 overlayfs 下失败
       - ./agent-data:/app/data
@@ -308,16 +333,36 @@ services:
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-v4}
+      # worker 默认走 qdrant 服务（queue profile 随附）：本地嵌入式存储目录锁不允许双进程共享
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
       REDIS_URL: ${REDIS_URL:-redis://:${LEOMALL_REDIS_PASSWORD}@redis:6379/0}
       QUEUE_ENABLED: "1"
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      # B1：与 API 进程同库（MySQL 行级锁，双进程并发写不再受 SQLite 单写者限制）
+      DATABASE_URL: mysql+asyncmy://leomall_agent:${MYSQL_AGENT_PASSWORD:?请在 .env 设置 MYSQL_AGENT_PASSWORD}@mysql:3306/leomall_agent?charset=utf8mb4
+      DB_BOOTSTRAP: "0"
+    depends_on:
+      mysql:
+        condition: service_healthy
     volumes:
       - ./agent-data:/app/data
     mem_limit: 1g
     restart: unless-stopped
 
+  # B1：队列双进程形态的共享向量库（本地嵌入式 Qdrant 有目录锁，API+worker 不能共读同一目录）
+  # 仅 queue profile 启动；不对宿主机暴露端口，agent/worker 走内部网络
+  qdrant:
+    image: qdrant/qdrant:v1.19.0   # 与 agent uv.lock 的 qdrant-client 1.19.0 对齐
+    container_name: leomall-qdrant
+    profiles: ["queue"]
+    volumes:
+      - qdrant-data:/qdrant/storage
+    mem_limit: 512m
+    restart: unless-stopped
+
 volumes:
   agent-data:
+  qdrant-data:
   redis-data:
   kafka-data:
   prometheus-data:

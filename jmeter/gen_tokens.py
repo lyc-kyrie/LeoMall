@@ -56,12 +56,15 @@ def main():
             if t:
                 w.writerow([u, t, ip_for(i)])
 
+    # S2：20 用户 × 6 轮 = 120 行（6 个 20 用户块；shareMode.all 下每线程恰读同一用户 6 次。
+    # 旧版仅 20 行：recycle=false+stopThread=true 时第 2 轮即 EOF 停线程，每用户只抢到 1 次）
     with open('s2-users.csv', 'w', newline='', encoding='utf-8') as f:
         w = csv.writer(f)
         w.writerow(['username', 'token', 'ip'])
-        for i, (u, t) in enumerate(results[:20], 1):
-            if t:
-                w.writerow([u, t, ip_for(i)])
+        for _ in range(6):
+            for i, (u, t) in enumerate(results[:20], 1):
+                if t:
+                    w.writerow([u, t, ip_for(i)])
 
     # s3a：单用户 30 并发同 IP -> 触发用户维度限流(5/s)
     first = next(((u, t) for u, t in results if t), None)

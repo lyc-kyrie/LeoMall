@@ -29,6 +29,11 @@ COPY --from=builder /app/.venv /app/.venv
 COPY app ./app
 # 品类洞察知识库文档（启动时灌入 RAG 向量库）
 COPY knowledge ./knowledge
+# B1：Alembic 迁移（生产 DB_BOOTSTRAP=0，容器内执行 alembic upgrade head 建表）
+COPY alembic.ini ./
+COPY migrations ./migrations
+# 运维脚本：SQLite→MySQL 一次性迁移 / 商品快照导出（宿主机 cron 也可直跑）
+COPY scripts ./scripts
 
 # 运行时数据目录（会话/偏好；向量库走 QDRANT_URL 指向 qdrant 服务）
 RUN mkdir -p /app/data

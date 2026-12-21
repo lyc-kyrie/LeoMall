@@ -36,3 +36,51 @@ tests:
             exp_annotations:
               summary: "登录失败激增"
               description: "5 分钟失败 50 次（admin/wx），疑似撞库或客户端签名/密码口径变更。"
+
+  # A4（2026-12-21）：Druid 连接池等待线程 >0 持续 2 分钟告警
+  - interval: 1m
+    input_series:
+      - series: 'druid_pool_waiting{application="leomall"}'
+        values: '0x2 3+0x6'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LeomallDruidPoolWaiting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "DB 连接池出现等待线程"
+              description: "druid_pool_waiting=3 持续 2 分钟（max=50）：查慢 SQL（Druid stat filter ≥2s 打 WARN）与长事务/连接占用。"
+
+  # A4：Tomcat 工作线程占用 90/400=22.5% 不应告警
+  - interval: 1m
+    input_series:
+      - series: 'tomcat_threads_busy_threads{application="leomall",name="http-nio-8080"}'
+        values: '90x10'
+      - series: 'tomcat_threads_config_max_threads{application="leomall",name="http-nio-8080"}'
+        values: '400x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: LeomallTomcatThreadsHigh
+        exp_alerts: []
+
+  # A4：秒杀 claim P99 > 100ms（桶累计计数线性增长，99 分位落在 0.1–0.2 桶 ≈ 0.198s）持续 5 分钟告警
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_bucket{application="leomall",uri="/leomall/wx/seckill/claim/{couponId}",status="200",le="0.05"}'
+        values: '0x20'
+      - series: 'http_server_requests_seconds_bucket{application="leomall",uri="/leomall/wx/seckill/claim/{couponId}",status="200",le="0.1"}'
+        values: '0x20'
+      - series: 'http_server_requests_seconds_bucket{application="leomall",uri="/leomall/wx/seckill/claim/{couponId}",status="200",le="0.2"}'
+        values: '0+60x20'
+      - series: 'http_server_requests_seconds_bucket{application="leomall",uri="/leomall/wx/seckill/claim/{couponId}",status="200",le="+Inf"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LeomallSeckillClaimLatencyHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "秒杀 claim 服务端 P99 超过 100ms"
+              description: "近 5 分钟 claim P99=0.199s（SLO≤0.1s）。先看后端 CPU（单请求≈13ms）与 DB 池 waiting；若为突发流量优先看 nginx 边缘限流是否生效（按 status=200 统计，不含 429/401）。"

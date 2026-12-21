@@ -45,6 +45,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -583,33 +584,8 @@ public class WxOrderService {
         }
         orderService.updateSelective(o);
 
-        //  支付成功，有团购信息，更新团购信息
-        LeomallGroupon groupon = grouponService.queryByOrderId(order.getId());
-        if (groupon != null) {
-            LeomallGrouponRules grouponRules = grouponRulesService.findById(groupon.getRulesId());
-
-            //仅当发起者才创建分享图片
-            if (groupon.getGrouponId() == 0) {
-                String url = qCodeService.createGrouponShareImage(grouponRules.getGoodsName(), grouponRules.getPicUrl(), groupon);
-                groupon.setShareUrl(url);
-            }
-            groupon.setStatus(GrouponConstant.STATUS_ON);
-            if (grouponService.updateById(groupon) == 0) {
-                throw new RuntimeException("更新数据已失效");
-            }
-
-            List<LeomallGroupon> grouponList = grouponService.queryJoinRecord(groupon.getGrouponId());
-            if (groupon.getGrouponId() != 0 && (grouponList.size() >= grouponRules.getDiscountMember() - 1)) {
-                for (LeomallGroupon grouponActivity : grouponList) {
-                    grouponActivity.setStatus(GrouponConstant.STATUS_SUCCEED);
-                    grouponService.updateById(grouponActivity);
-                }
-
-                LeomallGroupon grouponSource = grouponService.queryById(groupon.getGrouponId());
-                grouponSource.setStatus(GrouponConstant.STATUS_SUCCEED);
-                grouponService.updateById(grouponSource);
-            }
-        }
+        // N7：与 payNotify 共用同一团购推进实现，消除两处重复逻辑分叉风险
+        advanceGrouponAfterPayment(order);
 
         // 订单支付成功以后，异步发送短信给用户、邮件给管理员（H3：不在事务内同步发短信）
         notifyService.notifyMail("新订单通知", order.toString());
@@ -618,6 +594,40 @@ public class WxOrderService {
 
         // 兜底移除可能存在的超时未支付任务（prepay 路径进入时任务已挂上）
         taskService.removeTask(new OrderUnpaidTask(order.getId()));
+    }
+
+    /**
+     * 支付成功后的团购推进（completePayment 与 payNotify 共用，N7）。
+     * 乐观锁冲突时抛 RuntimeException，由调用方决定回滚/响应语义。
+     */
+    private void advanceGrouponAfterPayment(LeomallOrder order) {
+        LeomallGroupon groupon = grouponService.queryByOrderId(order.getId());
+        if (groupon == null) {
+            return;
+        }
+        LeomallGrouponRules grouponRules = grouponRulesService.findById(groupon.getRulesId());
+
+        //仅当发起者才创建分享图片
+        if (groupon.getGrouponId() == 0) {
+            String url = qCodeService.createGrouponShareImage(grouponRules.getGoodsName(), grouponRules.getPicUrl(), groupon);
+            groupon.setShareUrl(url);
+        }
+        groupon.setStatus(GrouponConstant.STATUS_ON);
+        if (grouponService.updateById(groupon) == 0) {
+            throw new RuntimeException("更新数据已失效");
+        }
+
+        List<LeomallGroupon> grouponList = grouponService.queryJoinRecord(groupon.getGrouponId());
+        if (groupon.getGrouponId() != 0 && (grouponList.size() >= grouponRules.getDiscountMember() - 1)) {
+            for (LeomallGroupon grouponActivity : grouponList) {
+                grouponActivity.setStatus(GrouponConstant.STATUS_SUCCEED);
+                grouponService.updateById(grouponActivity);
+            }
+
+            LeomallGroupon grouponSource = grouponService.queryById(groupon.getGrouponId());
+            grouponSource.setStatus(GrouponConstant.STATUS_SUCCEED);
+            grouponService.updateById(grouponSource);
+        }
     }
 
     /**
@@ -736,10 +746,10 @@ public class WxOrderService {
             orderRequest.setOutTradeNo(order.getOrderSn());
             orderRequest.setOpenid(openid);
             orderRequest.setBody("订单：" + order.getOrderSn());
-            // 元转成分
-            int fee = 0;
-            BigDecimal actualPrice = order.getActualPrice();
-            fee = actualPrice.multiply(new BigDecimal(100)).intValue();
+            // N1：元转分精确换算——movePointRight 无浮点误差；出现 >2 位小数或超 int 范围
+            // 直接抛异常拒绝下单，杜绝 intValue() 静默截断导致的少收钱资损
+            int fee = order.getActualPrice().movePointRight(2)
+                    .setScale(0, RoundingMode.UNNECESSARY).intValueExact();
             orderRequest.setTotalFee(fee);
             orderRequest.setSpbillCreateIp(IpUtil.getIpAddr(request));
 
@@ -749,9 +759,7 @@ public class WxOrderService {
             return ResponseUtil.fail(ORDER_PAY_FAIL, "订单不能支付");
         }
 
-        if (orderService.updateWithOptimisticLocker(order) == 0) {
-            return ResponseUtil.updatedDateExpired();
-        }
+        // N3：此处 order 未做任何修改，原乐观锁更新无意义且并发下会误报「数据已失效」，已移除
         return ResponseUtil.ok(result);
     }
 
@@ -802,17 +810,18 @@ public class WxOrderService {
             orderRequest.setOutTradeNo(order.getOrderSn());
             orderRequest.setTradeType("MWEB");
             orderRequest.setBody("订单：" + order.getOrderSn());
-            // 元转成分
-            int fee = 0;
-            BigDecimal actualPrice = order.getActualPrice();
-            fee = actualPrice.multiply(new BigDecimal(100)).intValue();
+            // N1：元转分精确换算（同 prepay，拒绝静默截断）
+            int fee = order.getActualPrice().movePointRight(2)
+                    .setScale(0, RoundingMode.UNNECESSARY).intValueExact();
             orderRequest.setTotalFee(fee);
             orderRequest.setSpbillCreateIp(IpUtil.getIpAddr(request));
 
             result = wxPayService.createOrder(orderRequest);
 
         } catch (Exception e) {
+            // N2：原实现吞异常后仍返回 ok(null)，前端误以为支付会话创建成功；改为显式失败
             logger.error("H5 微信支付下单失败", e);
+            return ResponseUtil.fail(ORDER_PAY_FAIL, "订单不能支付");
         }
 
         return ResponseUtil.ok(result);
@@ -858,6 +867,14 @@ public class WxOrderService {
             return WxPayNotifyResponse.fail(e.getMessage());
         }
 
+        // A1 加固：校验通知 appid/mch_id 与本地配置一致，防跨商户通知
+        if (!java.util.Objects.equals(wxProperties.getAppId(), result.getAppid())
+                || !java.util.Objects.equals(wxProperties.getMchId(), result.getMchId())) {
+            logger.error("微信支付回调 appid/mch_id 与配置不符: " + result.getAppid() + "/" + result.getMchId());
+            metrics.payNotify("sign_fail");
+            return WxPayNotifyResponse.fail("appid/mch_id 与配置不符");
+        }
+
         logger.info("处理腾讯支付平台的订单支付");
         logger.info(result);
 
@@ -892,34 +909,13 @@ public class WxOrderService {
             return WxPayNotifyResponse.fail("更新数据已失效");
         }
 
-        //  支付成功，有团购信息，更新团购信息
-        LeomallGroupon groupon = grouponService.queryByOrderId(order.getId());
-        if (groupon != null) {
-            LeomallGrouponRules grouponRules = grouponRulesService.findById(groupon.getRulesId());
-
-            //仅当发起者才创建分享图片
-            if (groupon.getGrouponId() == 0) {
-                String url = qCodeService.createGrouponShareImage(grouponRules.getGoodsName(), grouponRules.getPicUrl(), groupon);
-                groupon.setShareUrl(url);
-            }
-            groupon.setStatus(GrouponConstant.STATUS_ON);
-            if (grouponService.updateById(groupon) == 0) {
-                metrics.payNotify("conflict");
-                return WxPayNotifyResponse.fail("更新数据已失效");
-            }
-
-
-            List<LeomallGroupon> grouponList = grouponService.queryJoinRecord(groupon.getGrouponId());
-            if (groupon.getGrouponId() != 0 && (grouponList.size() >= grouponRules.getDiscountMember() - 1)) {
-                for (LeomallGroupon grouponActivity : grouponList) {
-                    grouponActivity.setStatus(GrouponConstant.STATUS_SUCCEED);
-                    grouponService.updateById(grouponActivity);
-                }
-
-                LeomallGroupon grouponSource = grouponService.queryById(groupon.getGrouponId());
-                grouponSource.setStatus(GrouponConstant.STATUS_SUCCEED);
-                grouponService.updateById(grouponSource);
-            }
+        // N7：与 completePayment 共用同一团购推进实现；
+        // 乐观锁冲突保持原语义返回 fail（微信会重试通知），不改变本方法既有事务边界
+        try {
+            advanceGrouponAfterPayment(order);
+        } catch (RuntimeException e) {
+            metrics.payNotify("conflict");
+            return WxPayNotifyResponse.fail("更新数据已失效");
         }
 
         // 订单支付成功以后，异步发送短信给用户、邮件给管理员。

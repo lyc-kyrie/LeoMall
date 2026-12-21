@@ -15,7 +15,7 @@
     "@vue/shared": "^3.5.46",
     "axios": "^1.7.9",
     "clipboard": "^2.0.11",
-    "echarts": "^5.5.1",
+    "echarts": "^6.1.0",
     "element-plus": "^2.9.1",
     "file-saver": "^2.0.5",
     "js-cookie": "^3.0.5",
@@ -25,22 +25,26 @@
     "qs": "^6.17.1",
     "screenfull": "^6.0.2",
     "vue": "^3.5.13",
-    "vue-i18n": "^9.14.2",
+    "vue-i18n": "^11.5.2",
     "vue-router": "^4.5.0",
     "vuex": "^4.1.0",
-    "xlsx": "^0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^5.2.1",
+    "@vitejs/plugin-vue": "^6.1.2",
     "autoprefixer": "^10.4.20",
     "fast-glob": "^3.3.3",
-    "postcss": "^8.4.49",
+    "postcss": "^8.5.35",
     "sass": "^1.80.0",
-    "vite": "^5.4.11",
-    "vite-plugin-svg-icons": "^2.0.1"
+    "svgo": "^4.1.0",
+    "vite": "^7.3.8"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20.19"
+  },
+  "overrides": {
+    "css-select": "^7.0.0",
+    "css-what": "^8.1.0"
   },
   "browserslist": [
     "> 1%",

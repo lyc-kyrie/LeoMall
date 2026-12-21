@@ -302,12 +302,16 @@ H5 提问后，BFF 返回里应为 `degraded=false`、`model=<模型ID>`；若�
 
 | 操作 | 命令 |
 |---|---|
-| 商品改价/上下架后刷新推荐 | 开发机重跑 `-ExportCatalog`，scp 覆盖 `/opt/leomall/agent-data/leomall_catalog.json`，`docker compose restart agent` |
+| 商品改价/上下架后刷新推荐 | **B2 已自动化（2026-12-21）**：cron `*/5 * * * * /opt/leomall/util/export-catalog.sh`（宿主机无 mysql CLI，经 `util/mysql-cli.sh` 借容器客户端；原子写+空结果保护为脚本既有能力），agent 300s 热加载，无需重启。手工应急：`bash /opt/leomall/util/export-catalog.sh` |
+| Agent 表结构变更（B1） | 改 `agent/app/.../sql/tables.py` → `uv run alembic revision --autogenerate -m "..."` → 评审迁移文件 → 容器内 `docker compose run --rm agent alembic upgrade head`。生产 `DB_BOOTSTRAP=0` 启动只校验不建表 |
+| Agent 队列双进程（B1） | `docker compose --profile queue up -d qdrant agent agent-worker`；.env 需 `QUEUE_ENABLED=1`、`REDIS_URL`、`MYSQL_AGENT_PASSWORD`，建议 `QDRANT_URL=http://qdrant:6333`（本地嵌入式 Qdrant 有目录锁，双进程不能共享）。独立库 `leomall_agent`（最小权限账号），建库脚本 `db/init-agent-db.sh`（新装）/ `sql/migration/20261221_agent_db.sql`（已运行库） |
+| 存量富文本回洗（B4-2） | 复用 `RichTextUtil` 白名单清洗 `leomall_goods.detail` / `leomall_topic.content` / `leomall_notice.content`，**只对命中危险特征（script/iframe/事件属性/javascript: 等）的行落库**，其余仅统计 `normalizableSkipped`（避免改坏 litemall `_src`/`<video>` 演示数据）。服务器宿主机无 JDK，用一次性容器先 `dry-run` 再 `apply`：`docker compose run --rm --no-deps -T backend --leomall.agent.base-url=http://agent:8000 --leomall.storage.local.address=$PUBLIC_BASE_URL/leomall/wx/storage/fetch/ --leomall.maintenance.richtext-backwash=dry-run --leomall.maintenance.exit-after-backwash=true < /dev/null`（`apply` 同，仅改模式值；`< /dev/null` 必须有，否则 `-T` 容器会吞掉 SSH 管道 stdin）。2026-12-21 服务器 dry-run/apply：scanned=190（商品 170+专题 20+公告 0）dangerous=0、零写入；本地脏行正向验证 94→36 字符。CSP 已切 enforce，h5 已重建同步 `/opt/leomall/www/h5`（3 处外链 http→https） |
 | 更新后端 | 开发机 `package.ps1 -SkipFrontend`，覆盖 jar 后 `docker compose up -d --build backend` |
 | 更新前端 | `package.ps1 -SkipBackend`，覆盖 `www/` 后 `docker compose restart nginx` |
 | 看日志 | `docker compose logs -f backend agent nginx` |
-| 数据库备份（B6：定时） | `chmod +x backup.sh` 后 crontab：`30 2 * * * /opt/leomall/backup.sh >> /opt/leomall/backups/backup.log 2>&1`；脚本含一致性导出/gzip 校验/保留期轮转/失败直推 Alertmanager；异地副本配 `BACKUP_REMOTE`（rclone） |
+| 数据库备份（B6：定时） | `chmod +x backup.sh` 后 crontab：`30 2 * * * /opt/leomall/backup.sh >> /opt/leomall/backups/backup.log 2>&1`；脚本含一致性导出/gzip 校验/保留期轮转/失败直推 Alertmanager；异地副本（rclone）**2026-12-21 用户决策不做**，本机单副本风险已记入实施方案风险登记 |
 | 数据库备份（手工应急） | `docker exec leomall-mysql sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction leomall' > backup_$(date +%F).sql` |
+| 备份恢复演练（C4：每月） | 开发机：`pwsh -File deploy\cloud\util\restore-drill.ps1`（隔离双实例，逐表比对+RTO 计时）；首次记录见 `docs/acceptance/restore-drill-2026-12-21.md`；服务器侧用真实备份在隔离实例复跑，勿覆盖生产库 |
 | 告警送达（B6） | 已改为 **163 邮件告警**（收件 `13327940927@163.com`，`observability/alertmanager.yml`）。上线前在服务器写入 SMTP 授权码：`observability/secrets/smtp_auth_password`（见同目录 README），然后 `docker compose --profile observability up -d alertmanager`，`docker logs leomall-alertmanager` 应无报错 |
 | 全停 | `docker compose down`（数据在 db/data、leomall/storage、agent-data 卷，不丢） |
 
@@ -332,8 +336,52 @@ H5 提问后，BFF 返回里应为 `degraded=false`、`model=<模型ID>`；若�
 - HTTPS（2026-12-17）：已改为**公网 IP 证书**方案（无域名）：用 ZeroSSL 给 ECS 公网 IP 签 90 天免费证书，
   Nginx 切 `NGINX_CONF=leomall-tls.conf`（443 + 80→301 + HSTS）。步骤见下方「HTTPS（公网 IP 证书）」小节。
 - Agent 队列削峰（worker 多进程）默认关闭，单机直跑足够；需要时参考 `agent/docker/docker-compose.yaml`。
+- 用户端 JWT 吊销（B4-3，2026-12-21）：`/leomall/wx/auth/reset` 改密成功后写 `leomall:jwt:revoked:<userId>`（值=吊销 epoch 秒，TTL 2h），`@LoginUser` 解析器与秒杀拦截器对 `iat <= 吊销时刻` 的 token 一律拒绝（改密后重新登录的新 token 不受影响）；Redis 不可用时按未吊销放行（可用性优先）。多实例部署需 `leomall.redis.enabled=true`，否则吊销只在写入实例生效。
+- CSP（B4-2，2026-12-21）：由 Report-Only 切 `Content-Security-Policy` enforce（`leomall-shared.conf` server 级与静态资源 location 级各一处）；仍保留 `script-src 'unsafe-inline' 'unsafe-eval'`（tinymce4 / 打包内联脚本依赖），后续去内联后再收紧。服务器已部署并验证 `/`、`/admin/`、静态资源、API 响应均为 `content-security-policy`（无 Report-Only）；h5 重打包为 0 处 http/3 处 https 外链后同步到 `/opt/leomall/www/h5`。
 - compose 配置已通过本机 `docker compose config` 语法校验，打包脚本已通过 pwsh 语法解析；
   但未在真实云主机上跑过端到端，首次部署按第 4 节清单逐项核对。
+
+## 9. SLO 与告警阈值（A4，2026-12-21）
+
+口径：内测期单机部署（压测在 16 逻辑核开发机测试栈测得；生产 2C4G 按 §7 降级并按「核数 ÷ 13ms × 0.6」折算容量）。实测依据见 `docs/acceptance/loadtest-2026-12-21.md`（C3 首轮 + §8 补测），告警规则在 `observability/rules/leomall-alerts.yml`（`leomall-slo` 组 + 既有 `leomall-availability` 等），规则单测 `leomall-alerts_test.yml`。
+
+| 维度 | SLO / 目标 | 实测依据（2026-12-21） | 告警规则 |
+|---|---|---|---|
+| 核心 API 可用性 | 月度 ≥ 99.5%（单机） | 全部压测窗口成功请求 100% HTTP 200 / errno=0；服务端日志 0 ERROR | `LeomallBackendDown`（critical，2m）、`LeomallHttp5xxRateHigh`（warning，5m >5%） |
+| 秒杀 claim 延迟 | P95 ≤ 50ms、P99 ≤ 100ms（端到端，≤200 rps 稳态） | 10min soak @≈188 rps：p50 12 / p95 35 / p99 71 / max 231ms；2000 并发缓坡 p99 ≤15ms（服务端） | `LeomallSeckillClaimLatencyHigh`（warning，P99>100ms 持续 5m，按 `status=200` 统计） |
+| 秒杀突发与持续容量 | 500 并发突发零错；16 核持续 850–1000 rps | 异机经隧道 500 并发 500/500；本机轻客户端 300 连接闭环 848 rps、单请求 ≈13ms CPU | `LeomallTomcatThreadsHigh`（warning，busy/max >85% 持续 5m） |
+| 数据库连接池 | 稳态零等待（waiting=0） | soak 113,405 请求零 DB 异常；服务器 `/actuator/prometheus`：`druid_pool_max 50 / min_idle 10 / waiting 0` | `LeomallDruidPoolWaiting`（warning，>0 持续 2m）、`LeomallDruidPoolActiveHigh`（warning，active/max >85% 持续 5m） |
+| 导购聊天隔离 | 聊天洪峰不传染下单链路；单轮 P95 ≤ 30s | 洪峰期间下单 500/500 avg 13ms；Agent 慢 LLM 压测见 §5 | `LeomallAgentChatErrorRate`、`LeomallAgentChatSlow`、`LeomallAgentCircuitOpen`（既有） |
+| 业务资损红线 | 0 元单 / 支付回调异常零容忍；下单拒绝率 <30% | T4 七条资损回归全绿；秒杀 36,062 次成功 claim 全量一致 | `LeomallZeroAmountOrder`、`LeomallPayNotifyAbnormal`、`LeomallOrderRejectRateHigh`（既有） |
+
+运维提示：
+- 指标来源：`druid_pool_*` 由 `DruidPoolMetrics` 绑定（`application-db.yml` stat filter 已开）；`tomcat_threads_*` 需 `SERVER_TOMCAT_MBEANREGISTRY_ENABLED=true`（compose 模板默认开）；`http_server_requests_seconds_*` 为 actuator 内置。均只在容器内网 8081 暴露，nginx 对外 404 `/actuator`。
+- 改规则后校验：`docker run --rm --entrypoint promtool -v "$PWD/deploy/cloud/observability/rules:/rules" prom/prometheus:v2.55.1 check rules /rules/leomall-alerts.yml`，单测同理跑 `test rules /rules/leomall-alerts_test.yml`。
+- 告警阈值是「容量/延迟预警」不是自动扩缩容：本机测试栈上限 ≈850–1000 rps 由后端 JVM CPU 决定（Kafka 约 1/6）；触发后先看 nginx 边缘限流是否生效、DB 慢 SQL（日志 WARN ≥2s）与实例 CPU。对外承诺 A4 前需在服务器同网段压测机直连复测 ≥1000 并发（见 loadtest §7-1 残留）。
+
+## 10. 发布门禁（C6 Definition of Done，2026-12-21 上线评审 v2 落档）
+
+> 逐项核销结论与证据见 `docs/PRELAUNCH-REVIEW-V2-2026-12-21.md`。两类发布门槛不同：
+> **A 级=内测/演示发布**（`LEOMALL_PAY_MOCK=true` + 演示数据 + 不对外承诺真实交易）：下表 A 级项全部满足即可；
+> **B 级=对外正式发布/真实交易**：全部项满足且无未豁免 P0。
+
+| # | 门禁项 | 验收命令/证据 | 级别 | 2026-12-21 状态 |
+|---|---|---|---|---|
+| 1 | 后端单测+集成（T4） | `cd server && mvn -B -ntp -Pintegration verify` 全绿（单测 80 + 集成 9） | A+B | ✅ 2026-12-21 本地复跑 BUILD SUCCESS |
+| 2 | Agent 测试 | `cd agent && uv run pytest` 全绿 | A+B | ✅ 348 passed / 2 skipped（2026-12-21 复跑） |
+| 3 | 前端构建 | `cd admin && npm run build`、`cd h5 && npm run build` | A+B | ✅ admin 24.80s / h5 7.08s（2026-12-21） |
+| 4 | 远端 CI | GitHub Actions push/PR 四 job 绿；nightly `integration` 与 `security-scan` 最近一次绿 | A+B | ◐ 配置已落地；当前工作树未 commit/push，需推送后确认 |
+| 5 | 依赖安全 | `npm audit --audit-level=high` 0；Trivy HIGH/CRITICAL 0；gitleaks 增量无命中 | A+B | ✅ admin/h5 全量与生产面 0（`ci-security-gate` 记录）；Trivy 随 CI |
+| 6 | 安全基线 | CSP enforce 生效（`curl -skI https://…/ \| grep -i content-security-policy`）；JWT 改密吊销可用；回洗 dry-run dangerous=0 | A+B | ✅ 2026-12-21 已上线并端到端验证（`prelaunch-hardening`） |
+| 7 | 容量与 SLO | `docs/acceptance/loadtest-2026-12-21.md` 在档；对外承诺前服务器同网段压测机直连复测 ≥1000 并发 | A+B（复测仅 B） | ◐ 报告在档；同网段 ≥1000 并发直连复测未做 |
+| 8 | 演练记录 | 当月备份恢复演练 + 告警送达 + MySQL 重启在档；C4 表其余项（Kafka/Redis/Agent 故障）按月度 | A+B | ◐ 前 3 项 ✅；周期性故障演练未例行 |
+| 9 | 风险登记 | 实施方案 §5 风险表已更新；对外发布前无未豁免 P0 | A+B | ◐ 已更新；P0 见评审 v2 §2 |
+| 10 | 不可变发布产物（B3-2） | 版本化 jar（`leomall-0.1.0-<gitsha>.jar`）+ 只增不改 + 回滚切换；当前单文件 `leomall.jar` 原地覆盖 + `.bak` 为过渡 | **仅 B** | ✗ 未实现（对外发布阻塞） |
+| 11 | 真实交易闭环（A1/A2） | 商户号/v3/退款闭环/1 分钱验收 + 资金对账任务与差异告警 | **仅 B** | ✗ 未做（外部凭据阻塞） |
+| 12 | 合规（A3-4） | 法务定稿协议/隐私政策、个人信息收集清单、账号注销入口；演示数据按决策清理/替换 | **仅 B** | ◐ 内测版 legal 页在；注销入口/法务定稿/清数据未做 |
+| 13 | 上线评审 | 对照实施方案逐项核销无未豁免 P0（`docs/PRELAUNCH-REVIEW-V2-2026-12-21.md`） | A+B | ✅ v2 已评审：内测 GO / 对外 NO-GO |
+
+发布后 24h 观察：`docker ps` 健康、`/actuator/health` UP、后端日志 0 ERROR、Prometheus `leomall-slo` 规则无持续告警、备份 cron 次日有新文件。
 
 ## 文件清单
 

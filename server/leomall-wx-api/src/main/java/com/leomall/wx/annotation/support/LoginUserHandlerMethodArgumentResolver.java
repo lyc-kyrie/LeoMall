@@ -1,7 +1,7 @@
 package com.leomall.wx.annotation.support;
 
 import com.leomall.wx.annotation.LoginUser;
-import com.leomall.wx.service.UserTokenManager;
+import com.leomall.wx.service.TokenRevocationService;
 import org.springframework.core.MethodParameter;
 import org.springframework.web.bind.support.WebDataBinderFactory;
 import org.springframework.web.context.request.NativeWebRequest;
@@ -23,6 +23,12 @@ public class LoginUserHandlerMethodArgumentResolver implements HandlerMethodArgu
     /** 与 H5（utils/request.js、api/agent.js）约定的认证头名，三处必须保持一致 */
     public static final String LOGIN_TOKEN_KEY = "X-Leomall-Token";
 
+    private final TokenRevocationService tokenRevocationService;
+
+    public LoginUserHandlerMethodArgumentResolver(TokenRevocationService tokenRevocationService) {
+        this.tokenRevocationService = tokenRevocationService;
+    }
+
     /**
      * 只有「参数类型是 Integer」且「标了 @LoginUser」才由本解析器处理，
      * 其它参数继续交给 Spring 默认的解析器（如 @RequestBody）。
@@ -33,9 +39,8 @@ public class LoginUserHandlerMethodArgumentResolver implements HandlerMethodArgu
     }
 
     /**
-     * 解析过程：取请求头 → 空则返回 null → 交给 UserTokenManager 验签并取 userId。
-     * UserTokenManager.getUserId 内部走 JwtHelper.verifyTokenAndGetUserId，
-     * 签名不合法/过期都会返回 null（不抛异常），所以控制器只需判断 null。
+     * 解析过程：取请求头 → 空则返回 null → 交给 TokenRevocationService 验签、校验吊销并取 userId。
+     * 签名不合法/过期/已吊销都会返回 null（不抛异常），所以控制器只需判断 null。
      */
     @Override
     public Object resolveArgument(MethodParameter parameter, ModelAndViewContainer container,
@@ -47,6 +52,6 @@ public class LoginUserHandlerMethodArgumentResolver implements HandlerMethodArgu
             return null; // 未登录：控制器统一回 501
         }
 
-        return UserTokenManager.getUserId(token);
+        return tokenRevocationService.resolveUserId(token);
     }
 }

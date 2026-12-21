@@ -59,12 +59,14 @@ mysql -uroot -p --default-character-set=utf8mb4 leomall < sql/leomall_data.sql
 | `LEOMALL_AGENT_CONNECT_TIMEOUT_MS` / `LEOMALL_AGENT_READ_TIMEOUT_MS` | 阶段2C：调用 Agent 的连接/读超时（默认 3000 / 45000ms） |
 | `LEOMALL_REDIS_HOST` / `LEOMALL_REDIS_PORT` / `LEOMALL_REDIS_PASSWORD` / `LEOMALL_REDIS_DB` | Redis 连接参数（仅 enabled=true 时使用，默认 localhost:6379/0） |
 | `SWAGGER_ENABLED` | 阶段2A：在线文档开关（springdoc），默认 `true`；**生产设 `false`** 整体关闭 `/v3/api-docs` 与 swagger-ui（替代原 `swagger.production`） |
+| `LEOMALL_PAY_MOCK` | 支付演示模式开关。**本地开发/演示/压测必须设 `true`**（下单即“已支付”，payId 记 `MOCK-` 前缀）。`false`=真实收款模式，启动时强制校验商户号/API 密钥/退款证书/HTTPS 回调（`PayConfigValidator`），任一不满足**拒绝启动**；compose 部署默认 `true` |
 
 PowerShell 示例：
 
 ```powershell
 $env:LEOMALL_JWT_SECRET = "<32位以上强随机串>"
 $env:LEOMALL_AGENT_INTERNAL_TOKEN = "<与 agent/.env 中 INTERNAL_API_TOKEN 一致>"
+$env:LEOMALL_PAY_MOCK = "true"   # 本地演示必填；真实收款需配齐商户凭据后设 false
 ```
 
 ```bash
@@ -157,6 +159,21 @@ docker compose --profile cache --profile queue up -d --build
   Agent pytest 存在 15 个存量夹具失败（演示目录快照不匹配），修复前暂不作为 CI 门禁。
 - **devtools** 移入 Maven profile（`-Pdevtools` 启用），默认构建与打包不含热重启依赖；qiniu SDK 锁定精确版本。
 - 无 Redis 队列时 Agent 同步接口也有 30 秒窗口幂等：重复提交复用原结果，处理中的并发重复返回 409。
+
+## 运维、SLO 与安全基线（2026-12-21）
+
+完整口径与告警表达式见 `deploy/cloud/README.md` §9「SLO 与告警阈值」，实测依据见 `docs/acceptance/loadtest-2026-12-21.md`（C3 压测 + §8 补测），规则在 `deploy/cloud/observability/rules/leomall-alerts.yml`（`promtool test rules` 已通过）。
+
+| SLO 维度 | 目标 | 告警 |
+|---|---|---|
+| 核心 API 可用性 | 月度 ≥ 99.5%（单机内测口径） | `LeomallBackendDown`、`LeomallHttp5xxRateHigh` |
+| 秒杀 claim 延迟 | P95 ≤ 50ms、P99 ≤ 100ms（≤200 rps 稳态） | `LeomallSeckillClaimLatencyHigh` |
+| 秒杀突发/持续容量 | 500 并发突发零错；16 核持续 850–1000 rps（单请求 ≈13ms CPU） | `LeomallTomcatThreadsHigh`（线程占用 >85%） |
+| 数据库连接池 | 稳态 waiting=0（max=50） | `LeomallDruidPoolWaiting`、`LeomallDruidPoolActiveHigh` |
+| 导购聊天隔离 | 不传染下单链路，P95 ≤ 30s | `LeomallAgentChatErrorRate`、`LeomallAgentChatSlow`、`LeomallAgentCircuitOpen` |
+| 资损红线 | 0 元单/支付回调异常零容忍 | `LeomallZeroAmountOrder`、`LeomallPayNotifyAbnormal`、`LeomallOrderRejectRateHigh` |
+
+安全基线补充：用户端 JWT 改密后立即吊销（`leomall:jwt:revoked:<userId>`，TTL 2h，`iat <= 吊销时刻` 拒绝）；nginx CSP 已由 Report-Only 切 enforce（仍保留 `script-src` 的 `unsafe-inline/unsafe-eval` 兼容 tinymce4，后续去内联后收紧）。两项已于 2026-12-21 部署服务器并完成端到端验证，证据见 `docs/acceptance/prelaunch-hardening-2026-12-21.md`。
 
 ## 接口前缀
 

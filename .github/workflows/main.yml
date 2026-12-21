@@ -1,18 +1,24 @@
 # P3-1 重建：旧工作流在根目录跑 mvn verify（根目录无 pom）、引用不存在的
 # leomall-admin / leomall-vue 目录，CI 从未真正生效。现按真实目录结构重写：
 #   server/  Maven 多模块（JDK 17，纯单元测试，无需 MySQL/Redis）
-#   admin/   Vue3 + Vite5 管理后台（阶段2D-4 迁移后，Node 18 直接构建）
-#   h5/      Vue3 + Vite5 移动端（阶段2D-1 迁移后，同上）
+#   admin/   Vue3 + Vite7 管理后台（2026-12-21 依赖升级后，Node 22 构建）
+#   h5/      Vue3 + Vite7 移动端（同上）
 #   agent/   Python FastAPI（uv 锁定依赖，编译 + 导入冒烟 + pytest 门禁）
 # 2026-12-08 生产评审（M3）：存量夹具失败已修复（本地 288 passed / 2 skipped），
 # pytest 正式进 CI 门禁；新增 gitleaks 增量密钥扫描（扫 push/PR 提交范围，
 # 历史存量的全量审计与凭据轮换按 docs/PRODUCTION-READINESS-REVIEW-2026-12-08.md B5 另行执行）。
+# 2026-12-21 企业级实施方案 C2：新增 nightly integration（Testcontainers 资损回归，
+# GitHub runner 自带 Docker）与 security-scan（Trivy 依赖 CVE + admin/h5 npm audit）；
+# schedule UTC 18:00 = 北京 02:00；integration 仅 schedule/手动触发，不拖慢 push/PR。
 name: CI
 
 on:
   push:
     branches: [main, master]
   pull_request:
+  schedule:
+    - cron: '0 18 * * *'
+  workflow_dispatch:
 
 jobs:
   backend:
@@ -45,7 +51,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 22
           cache: npm
           cache-dependency-path: ${{ matrix.app }}/package-lock.json
       - name: Install dependencies
@@ -73,6 +79,12 @@ jobs:
           uv run python -c "import app.presentation.server; print('agent import OK')"
       - name: Unit tests (pytest)
         run: uv run pytest -q
+      # B1（2026-12-21）：迁移与 tables.py 漂移门禁——SQLite 上 upgrade 后 autogenerate 必须零差异
+      - name: Alembic migration consistency
+        run: |
+          export DATABASE_URL="sqlite+aiosqlite:///$RUNNER_TEMP/alembic-ci.db"
+          uv run alembic upgrade head
+          uv run alembic check
 
   secrets-scan:
     name: Secrets scan (gitleaks)
@@ -85,3 +97,61 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # C2：nightly 集成门禁——Testcontainers 真实 MySQL 跑资损回归（T4）与集成测试。
+  # 仅 schedule/手动触发：push/PR 仍由 backend job 的纯单元测试快速把关。
+  integration:
+    name: Integration (Testcontainers, nightly)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Unit + integration tests (failsafe, groups=integration)
+        run: mvn -B -ntp -Pintegration verify
+
+  # C2：依赖与前端供应链安全门禁（Trivy 扫 pom/lock 的 CVE + npm audit）。
+  security-scan:
+    name: Dependency & npm audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy (dependency CVE, HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # npm 10 的 audit quick 端点已退役（间歇 400/ECONNRESET），升 npm 11 走 bulk 端点
+      - name: Upgrade npm (bulk audit endpoint)
+        run: npm install -g npm@11
+      - name: npm audit (admin, production surface)
+        working-directory: admin
+        run: |
+          npm ci --no-audit --no-fund --legacy-peer-deps
+          npm audit --omit=dev --audit-level=high
+      - name: npm audit (admin, full incl. dev, informational)
+        if: always()
+        continue-on-error: true
+        working-directory: admin
+        run: npm audit --audit-level=high
+      - name: npm audit (h5, production surface)
+        working-directory: h5
+        run: |
+          npm ci --no-audit --no-fund --legacy-peer-deps
+          npm audit --omit=dev --audit-level=high
+      - name: npm audit (h5, full incl. dev, informational)
+        if: always()
+        continue-on-error: true
+        working-directory: h5
+        run: npm audit --audit-level=high

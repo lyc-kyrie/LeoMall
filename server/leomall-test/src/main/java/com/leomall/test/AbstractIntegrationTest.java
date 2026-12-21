@@ -4,8 +4,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.MySQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
@@ -23,13 +21,16 @@ import java.nio.file.Paths;
  *   <li>MySQL 容器启动时把 {@code sql/leomall_table.sql} 挂进 initdb，保证表结构存在；</li>
  *   <li>数据源通过 {@link DynamicPropertySource} 注入，测试类不要写死 localhost:3306。</li>
  * </ul>
+ *
+ * <p><b>单例容器模式</b>：容器在静态初始化块中启动、整个 JVM 生命周期内只启动一次，
+ * 不使用 {@code @Testcontainers}/{@code @Container} 扩展管理——该扩展会在每个测试类的
+ * afterAll 停止容器，而 Spring 上下文跨类缓存仍持有旧端口，导致第二个类起
+ * Communications link failure。容器清理由 Ryuk（JVM 退出时）负责。
  */
-@Testcontainers
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 @org.junit.jupiter.api.Tag("integration")
 public abstract class AbstractIntegrationTest {
 
-    @Container
     protected static final MySQLContainer<?> MYSQL = new MySQLContainer<>(DockerImageName.parse("mysql:8.0"))
             .withDatabaseName("leomall")
             .withUsername("leomall")
@@ -38,6 +39,10 @@ public abstract class AbstractIntegrationTest {
             .withCopyFileToContainer(
                     MountableFile.forHostPath(schemaPath()),
                     "/docker-entrypoint-initdb.d/01-schema.sql");
+
+    static {
+        MYSQL.start();
+    }
 
     private static String schemaPath() {
         // surefire/failsafe 的工作目录可能是仓库根（server/）也可能是模块目录，

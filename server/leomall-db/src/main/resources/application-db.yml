@@ -26,8 +26,15 @@ spring:
       time-between-eviction-runs-millis:  60000
       webStatFilter:
         enabled: true
+      # 管理页保持关闭（不对外暴露 Druid 控制台）；连接池指标由 DruidPoolMetrics 经 Micrometer
+      # 暴露到 /actuator/prometheus（druid_pool_active/idle/waiting/max/min_idle）。
       statViewServlet:
         enabled: false
+      # C3 观察项（2026-12-21）：开启 stat filter 做 SQL 统计（慢 SQL ≥2s 落日志、合并同类 SQL）；
+      # 连接池健康指标见 com.leomall.db.config.DruidPoolMetrics。
       filter:
         stat:
-          enabled: false
+          enabled: true
+          merge-sql: true
+          log-slow-sql: true
+          slow-sql-millis: 2000

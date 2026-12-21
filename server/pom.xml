@@ -29,6 +29,8 @@
         <module>leomall-wx-api</module>
         <module>leomall-admin-api</module>
         <module>leomall-all</module>
+        <!-- DEPRECATED（M8，2026-12-21）：生产部署只用 leomall-all 的 exec jar，
+             war 模块仅为兼容遗留 Servlet 容器保留，下个大版本移除。见 docs/adr/。 -->
         <module>leomall-all-war</module>
     </modules>
 
