@@ -1,0 +1,16 @@
+# gitleaks 配置（CI secrets-scan job 自动读取仓库根目录 .gitleaks.toml）
+# 继承 gitleaks 默认规则，仅对已审计归档的历史假阳性做最小范围放行。
+[extend]
+useDefault = true
+
+# 历史提交 c1c6470d/d44d5a79（仓库初始化时随上游 litemall 代码带入）中的公开演示
+# app-secret（litemall 官方文档示例值），HEAD 已在安全审计提交中移除并改为 env 注入。
+# 审计与结论见 docs/security/gitleaks-full-history-2026-12-21.md。
+# 用正则精确匹配该演示值，避免整文件/整提交/整规则放行，新增真实凭据仍会被拦截。
+[[allowlists]]
+description = "上游 litemall 公开演示 app-secret（历史提交，非本项目凭据）"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = [
+  '''app-secret:\s*e040[0-9a-f]{28}''',
+]

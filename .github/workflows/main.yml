@@ -123,12 +123,41 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Trivy (dependency CVE, HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@master
+      # 预热本地 Maven 仓库：Trivy 解析 pom.xml 优先使用 ~/.m2，避免共享 runner IP 直连
+      # Maven Central 触发 429；cache key 与 backend job 一致，通常直接命中。
+      - uses: actions/setup-java@v4
         with:
-          scan-type: fs
-          severity: 'HIGH,CRITICAL'
-          exit-code: '1'
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Pre-fetch Maven dependencies (for Trivy pom resolution)
+        working-directory: server
+        run: |
+          mvn -B -ntp -Dmaven.test.skip=true -Dspring-boot.repackage.skip=true install
+          # 清理构建产物，避免 Trivy 重复扫描 fat jar 内嵌套依赖
+          rm -rf */target
+      - name: Setup Trivy
+        uses: aquasecurity/setup-trivy@v0.3.1
+        with:
+          version: v0.77.0
+          cache: true
+      - name: Trivy (dependency CVE, HIGH/CRITICAL)
+        shell: bash
+        run: |
+          # 共享 runner 访问远程 Maven 仓偶发 429（Trivy 内部无重试），失败时退避重试 3 次；
+          # 真实命中 HIGH/CRITICAL CVE（exit 1）同样会重试后失败，不改变门禁语义。
+          for attempt in 1 2 3; do
+            rc=0
+            trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --no-progress . || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              exit 0
+            fi
+            echo "::warning::Trivy attempt ${attempt} failed (exit=${rc})"
+            if [ "$attempt" -eq 3 ]; then
+              exit "$rc"
+            fi
+            sleep $((attempt * 15))
+          done
       - uses: actions/setup-node@v4
         with:
           node-version: 22
