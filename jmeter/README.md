@@ -118,6 +118,19 @@ python jmeter/run/async_loadgen.py run --mode paced  --base ... --workers 100 --
 笔记本 `ssh -N -R 127.0.0.1:18082:127.0.0.1:8081 leomall-ecs`；
 ECS `authorized_keys` 临时行 `restrict,port-forwarding,permitopen="127.0.0.1:18082" ssh-ed25519 AAAA…`，测完删除并清 `/tmp` 临时文件。
 
+## 生产直连复测（2026-12-22，P0-6）
+
+`async_loadgen.py` 已扩展支持 HTTPS 直连、GET 只读路径与预建连接计时（`--tls`、`--host-header`、`--preconnect`；`run --method GET --path ...`）。结果与容量口径见 `docs/acceptance/prod-loadtest-2026-12-22.md`，原始 JSON 为 `run/prod-list-*.json`、`run/prod-claim-edge-1000.json`。
+
+```powershell
+# 单机直连生产列表接口（1000 并发突发）
+python jmeter/run/async_loadgen.py run --host 118.31.248.60 --port 443 --tls --host-header 118.31.248.60 --method GET --path /leomall/wx/seckill/list --mode closed --workers 1000 --total 1000 --ramp 2 --preconnect --timeout 20 --out run/prod-list-1000.json
+# 恒定 pace 长稳（150 workers × 500ms ≈ 300 rps nominal）
+python jmeter/run/async_loadgen.py run --host 118.31.248.60 --port 443 --tls --host-header 118.31.248.60 --method GET --path /leomall/wx/seckill/list --mode paced --workers 150 --pace-ms 500 --duration 60 --preconnect --timeout 20 --out run/prod-list-paced-300.json
+# 秒杀 claim 入口边缘限流（--method POST 才会命中 claim 路径）
+python jmeter/run/async_loadgen.py run --host 118.31.248.60 --port 443 --tls --host-header 118.31.248.60 --method POST --tokens tokens.csv --coupon 2 --mode closed --workers 1000 --total 1000 --ramp 2 --preconnect --timeout 20 --out run/prod-claim-edge-1000.json
+```
+
 **结果摘要**（归档 `run/offhost-*.json`、`run/diag-local-*.json`、`run/offhost_cpu.csv`，报告 §8.4）：
 
 | 场景 | 结果 |

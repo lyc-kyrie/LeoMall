@@ -343,13 +343,13 @@ H5 提问后，BFF 返回里应为 `degraded=false`、`model=<模型ID>`；若�
 
 ## 9. SLO 与告警阈值（A4，2026-12-21）
 
-口径：内测期单机部署（压测在 16 逻辑核开发机测试栈测得；生产 2C4G 按 §7 降级并按「核数 ÷ 13ms × 0.6」折算容量）。实测依据见 `docs/acceptance/loadtest-2026-12-21.md`（C3 首轮 + §8 补测），告警规则在 `observability/rules/leomall-alerts.yml`（`leomall-slo` 组 + 既有 `leomall-availability` 等），规则单测 `leomall-alerts_test.yml`。
+口径：内测期单机部署；生产 2C4G 规格已于 2026-12-22 做独立主机公网直连复测，实测口径见 `docs/acceptance/prod-loadtest-2026-12-22.md`（开发机 16 核数据仅作扩容参考，不作为生产承诺）。首轮 C3 与 §8 补测见 `docs/acceptance/loadtest-2026-12-21.md`。告警规则在 `observability/rules/leomall-alerts.yml`（`leomall-slo` 组 + 既有 `leomall-availability` 等），规则单测 `leomall-alerts_test.yml`。
 
 | 维度 | SLO / 目标 | 实测依据（2026-12-21） | 告警规则 |
 |---|---|---|---|
 | 核心 API 可用性 | 月度 ≥ 99.5%（单机） | 全部压测窗口成功请求 100% HTTP 200 / errno=0；服务端日志 0 ERROR | `LeomallBackendDown`（critical，2m）、`LeomallHttp5xxRateHigh`（warning，5m >5%） |
 | 秒杀 claim 延迟 | P95 ≤ 50ms、P99 ≤ 100ms（端到端，≤200 rps 稳态） | 10min soak @≈188 rps：p50 12 / p95 35 / p99 71 / max 231ms；2000 并发缓坡 p99 ≤15ms（服务端） | `LeomallSeckillClaimLatencyHigh`（warning，P99>100ms 持续 5m，按 `status=200` 统计） |
-| 秒杀突发与持续容量 | 500 并发突发零错；16 核持续 850–1000 rps | 异机经隧道 500 并发 500/500；本机轻客户端 300 连接闭环 848 rps、单请求 ≈13ms CPU | `LeomallTomcatThreadsHigh`（warning，busy/max >85% 持续 5m） |
+| 秒杀突发与持续容量 | 生产 2C4G：只读列表 250 rps 稳态 P99≤150ms、1000 并发突发零错；claim 单 IP 50r/s + burst 100；开发机 16 核 850–1000 rps 仅作扩容参考 | 2026-12-22 生产直连实测：1000 并发 1000/1000 零错（p99 1.81s/1.32s），280.8 rps 60s 零错 p99 104ms，347 rps p99 753ms；2000 并发暴露 nginx `worker_connections 1024` 连接上限；claim 1000 并发 118×401+882×429 | `LeomallTomcatThreadsHigh`（warning，busy/max >85% 持续 5m） |
 | 数据库连接池 | 稳态零等待（waiting=0） | soak 113,405 请求零 DB 异常；服务器 `/actuator/prometheus`：`druid_pool_max 50 / min_idle 10 / waiting 0` | `LeomallDruidPoolWaiting`（warning，>0 持续 2m）、`LeomallDruidPoolActiveHigh`（warning，active/max >85% 持续 5m） |
 | 导购聊天隔离 | 聊天洪峰不传染下单链路；单轮 P95 ≤ 30s | 洪峰期间下单 500/500 avg 13ms；Agent 慢 LLM 压测见 §5 | `LeomallAgentChatErrorRate`、`LeomallAgentChatSlow`、`LeomallAgentCircuitOpen`（既有） |
 | 业务资损红线 | 0 元单 / 支付回调异常零容忍；下单拒绝率 <30% | T4 七条资损回归全绿；秒杀 36,062 次成功 claim 全量一致 | `LeomallZeroAmountOrder`、`LeomallPayNotifyAbnormal`、`LeomallOrderRejectRateHigh`（既有） |
@@ -357,7 +357,7 @@ H5 提问后，BFF 返回里应为 `degraded=false`、`model=<模型ID>`；若�
 运维提示：
 - 指标来源：`druid_pool_*` 由 `DruidPoolMetrics` 绑定（`application-db.yml` stat filter 已开）；`tomcat_threads_*` 需 `SERVER_TOMCAT_MBEANREGISTRY_ENABLED=true`（compose 模板默认开）；`http_server_requests_seconds_*` 为 actuator 内置。均只在容器内网 8081 暴露，nginx 对外 404 `/actuator`。
 - 改规则后校验：`docker run --rm --entrypoint promtool -v "$PWD/deploy/cloud/observability/rules:/rules" prom/prometheus:v2.55.1 check rules /rules/leomall-alerts.yml`，单测同理跑 `test rules /rules/leomall-alerts_test.yml`。
-- 告警阈值是「容量/延迟预警」不是自动扩缩容：本机测试栈上限 ≈850–1000 rps 由后端 JVM CPU 决定（Kafka 约 1/6）；触发后先看 nginx 边缘限流是否生效、DB 慢 SQL（日志 WARN ≥2s）与实例 CPU。对外承诺 A4 前需在服务器同网段压测机直连复测 ≥1000 并发（见 loadtest §7-1 残留）。
+- 告警阈值是「容量/延迟预警」不是自动扩缩容：生产 2C4G 实测读链路稳定上限约 280 rps（建议 SLO 250 rps），瓶颈为 JVM/MySQL CPU；触发后先看 nginx 边缘限流是否生效、DB 慢 SQL（日志 WARN ≥2s）与实例 CPU。**1000 并发已贴近 nginx 默认 `worker_connections 1024`×2 worker 的连接上限，>1000 并发需先挂载自定义 `nginx.conf` 调大并复测**（详见 `prod-loadtest-2026-12-22.md` §3/§8）。严格同 VPC 压测机复测为 P0-6 备注项。
 
 ## 10. 发布门禁（C6 Definition of Done，2026-12-21 上线评审 v2 落档）
 
@@ -373,7 +373,7 @@ H5 提问后，BFF 返回里应为 `degraded=false`、`model=<模型ID>`；若�
 | 4 | 远端 CI | GitHub Actions push/PR 四 job 绿；nightly `integration` 与 `security-scan` 最近一次绿 | A+B | ◐ 配置已落地；当前工作树未 commit/push，需推送后确认 |
 | 5 | 依赖安全 | `npm audit --audit-level=high` 0；Trivy HIGH/CRITICAL 0；gitleaks 增量无命中 | A+B | ✅ admin/h5 全量与生产面 0（`ci-security-gate` 记录）；Trivy 随 CI |
 | 6 | 安全基线 | CSP enforce 生效（`curl -skI https://…/ \| grep -i content-security-policy`）；JWT 改密吊销可用；回洗 dry-run dangerous=0 | A+B | ✅ 2026-12-21 已上线并端到端验证（`prelaunch-hardening`） |
-| 7 | 容量与 SLO | `docs/acceptance/loadtest-2026-12-21.md` 在档；对外承诺前服务器同网段压测机直连复测 ≥1000 并发 | A+B（复测仅 B） | ◐ 报告在档；同网段 ≥1000 并发直连复测未做 |
+| 7 | 容量与 SLO | `docs/acceptance/loadtest-2026-12-21.md` 在档；2026-12-22 独立主机直连生产 ≥1000 并发与 2C4G 口径见 `prod-loadtest-2026-12-22.md` | A+B | ◐ 容量/SLO 已实测；严格同 VPC 复测与 >1000 并发（nginx 连接数调优后）未做 |
 | 8 | 演练记录 | 当月备份恢复演练 + 告警送达 + MySQL 重启在档；C4 表其余项（Kafka/Redis/Agent 故障）按月度 | A+B | ◐ 前 3 项 ✅；周期性故障演练未例行 |
 | 9 | 风险登记 | 实施方案 §5 风险表已更新；对外发布前无未豁免 P0 | A+B | ◐ 已更新；P0 见评审 v2 §2 |
 | 10 | 不可变发布产物（B3-2） | 版本化 jar（`leomall-0.1.0-<gitsha>.jar`）+ 只增不改 + 回滚切换；当前单文件 `leomall.jar` 原地覆盖 + `.bak` 为过渡 | **仅 B** | ✗ 未实现（对外发布阻塞） |

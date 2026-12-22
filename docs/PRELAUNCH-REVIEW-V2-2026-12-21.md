@@ -57,7 +57,7 @@
 | **P0-3** | **A3-4 合规与演示数据** | `h5/src/views/login/legal.vue` 自标「内测演示版」，页头写明「正式对外运营前，请由业务/法务按实际收集的信息与处理方式补全并替换本页文案」；无账号注销入口/API（仅「我的 → 意见反馈」）；服务器 239 商品 / 0 订单为演示数据（用户 2026-12-21 拍板内测期保留） | 法务定稿用户协议/隐私政策/个人信息收集清单；提供账号注销入口与后台处理流程；对外前清库或替换为真实数据 |
 | **P0-4** | **B3-2 发布不可变产物** | `deploy/cloud/util/package.ps1:119-122` 仍复制为单一 `leomall.jar`；服务器 `/opt/leomall/leomall/leomall.jar` 单文件原地覆盖（本轮靠手工 `.bak-20261221-1535` 过渡）；部署 README 无不可变发布/回滚规程 | 产物按版本或 gitsha 命名、部署目录只增不改、运行实例从拷贝启动、回滚 = 切上一版 + 重启；规程写入 `deploy/cloud/README.md` |
 | **P0-5** | **发布 commit 未过远端 CI** | `git log -1` = `06aa374`（2026-12-17）；当前工作树含本轮大量未提交改动（`git status` 大量 M/??）；GitHub Actions 的 backend/frontend/agent/gitleaks + nightly `integration` + `security-scan` 均未对当前发布代码运行 | 提交并推送发布 commit；push/PR 四 job 绿 + 手动触发 nightly `integration` 与 `security-scan` 绿 |
-| **P0-6** | **对外容量口径未实测** | 现有容量数据来自 16 逻辑核开发机测试栈与「云主机→ECS→本机」SSH 隧道复测；生产服务器同网段直连 ≥1000 并发未测；2C4G 生产容量为「核数 ÷ 13ms × 0.6」估算（8 核 ≈ 300 rps） | 服务器同网段压测机直连复测 ≥1000 并发并归档；按生产规格确认目标 QPS/SLO（loadtest §7-1 残留） |
+| **P0-6** | **对外容量口径未实测** | **2026-12-22 已补测归档 → `docs/acceptance/prod-loadtest-2026-12-22.md`**：独立主机直连生产 `118.31.248.60:443`（非测试栈/非隧道）`GET /seckill/list` 1000 并发 1000/1000 零错（p99 1.81s/1.32s），60s 长稳 280.8 rps 零错 p99 104ms、347 rps p99 753ms；2C4G 口径定为稳态 250 rps / P99≤150ms、1000 并发突发零错；2000 并发暴露 nginx `worker_connections 1024` 连接上限（523 连接错误，非后端 CPU）；云主机出网网关拦截导致压测改由本机 Windows 独立公网直连（RTT p50 26.7ms），**非同 VPC/同网段**；claim 入口 1000 并发 118×401+882×429 边缘限流兜底 | 容量与 2C4G QPS/SLO 口径已闭环；严格「服务器同网段压测机」复测仍未做（需阿里云同地域主机，已登记 §8-2）；>1000 并发需先调 nginx `worker_connections` |
 
 ### 2.3 P1（高风险 / 对外前强烈建议）
 
@@ -99,7 +99,7 @@
 | A3-2 openId 清洗迁移 | 备份后执行迁移并验证 | `server-ops-2026-12-21.md` §3：预检 0 行、影响 0 行、`remaining_plaintext=0`；服务器 `weixin_openid` 非空 0 | ✅ | — |
 | A3-3 演示数据决策 | 拍板并记入风险登记 | 风险登记：保留为内测演示数据（`20261208_demo_data_cleanup_TEMPLATE.sql` 保持全注释）；服务器 239 商品/0 订单为演示态 | ✅ | 对外前清理/替换（P0-3） |
 | A3-4 协议/隐私/收集清单/注销入口 | 内容核对 + 补清单与注销 | `h5/src/views/login/legal.vue` 为「内测演示版」（自述正式运营前需法务替换）；无注销 API/入口（仅意见反馈） | ◐ | P0-3 |
-| A4 SLO 表 + 告警规则 | README/DEPLOY §9 写入 + `leomall-slo` 规则 + promtool + 服务器生效 | `prelaunch-hardening-2026-12-21.md`：13 条规则 check/test SUCCESS；服务器 4 组 13 条 health 全 `ok` | ✅ | 对外承诺前 ≥1000 并发复测（P0-6） |
+| A4 SLO 表 + 告警规则 | README/DEPLOY §9 写入 + `leomall-slo` 规则 + promtool + 服务器生效 | `prelaunch-hardening-2026-12-21.md`：13 条规则 check/test SUCCESS；服务器 4 组 13 条 health 全 `ok`；2C4G 生产实测口径见 `prod-loadtest-2026-12-22.md` | ✅ | 严格同网段复测与 >1000 并发需调 nginx 连接数（P0-6 备注） |
 
 ### 3.2 工作流 B（方案选型线）
 
@@ -126,7 +126,7 @@
 |---|---|---|---|---|
 | C1 T4 七条资损回归 | 7 类全绿且可重复，纳入 nightly | 本次 `mvn -Pintegration verify`：7 条集成全绿（CartOwnership / CouponClaimConcurrency / CouponOwnership / CouponReuse / PayNotifyIdempotency / StockConcurrency / ZeroAmountEquivalence）；另有 N8 回滚竞态 3 条、对账复核 7 条单测 | ✅ | — |
 | C2 CI 门禁增强 | nightly integration + security-scan（Trivy + npm audit）+ schedule | `.github/workflows/main.yml` 含 `schedule: 0 18 * * *`、`integration`、`security-scan`、agent Alembic 一致性门禁；本地同款命令本次全绿；`ci-security-gate` 记录 audit 0 | ◐ | Boot 3.4.5 未升（P1-4）；工作树未推送致远端 CI 未运行（P0-5） |
-| C3 容量与稳定性压测 | S1~S7 + 阶梯 + soak + Agent 压测 + 报告 + §7 五项 | `loadtest-2026-12-21.md`：S1~S7 7/7；30min soak 暴露并修复 N8；10min 复验 113,405 请求 0 错；慢 LLM 不传染下单；§7 六项闭环 + §8 五项补测 | ✅ | 服务器同网段 ≥1000 并发直连复测（P0-6） |
+| C3 容量与稳定性压测 | S1~S7 + 阶梯 + soak + Agent 压测 + 报告 + §7 五项 | `loadtest-2026-12-21.md`：S1~S7 7/7；30min soak 暴露并修复 N8；10min 复验 113,405 请求 0 错；慢 LLM 不传染下单；§7 六项闭环 + §8 五项补测；生产直连复测见 `prod-loadtest-2026-12-22.md` | ✅ | 严格同网段复测（P0-6 备注）；nginx 连接上限调优后 2000 并发 |
 | C4 故障与灾备演练 | 备份 cron + 恢复演练 + 告警送达 + 各类故障演练 | `server-ops`/`restore-drill`：备份 cron ✅、本地 1.2s + 服务器 3s 恢复（39 表零差异）✅、告警送达用户确认 ✅、MySQL 重启 9s ✅；rclone 异地用户决策不做（已登记） | ◐ | Kafka/Redis/Agent 故障未例行（P1-3）；证书到期告警未加（P1-1） |
 | C5 安全测试 | 运行时越权 HTTP 层 + XSS 回归 + CVE/gitleaks + Agent 401 | CVE audit 0、gitleaks 全历史闭环 ✅；HTTP 层越权 integration、CSP XSS payload 回归、Agent 401 断言未见测试（仅 `RichTextUtilTest` 4 条 + 回洗 3 条单测） | ◐ | P1-2 |
 | C6 发布门禁 DoD | 清单落 `deploy/cloud/README.md` 并执行 | **本次评审补齐** `deploy/cloud/README.md` §10（13 项、A/B 两档）；但 B3-2 未做、CI 未对发布 commit 运行、演练记录未齐 | ◐ | A 级满足；B 级未闭合（P0-4/P0-5） |
@@ -199,7 +199,7 @@
 1. **立即（0.5 天）**：提交并推送当前工作树 → 确认 GitHub Actions push/PR 四 job 绿 + 手动触发 nightly `integration` 与 `security-scan`；登录后台完成 admin 目检 3 项（P1-6）。（P0-5）
 2. **2–3 天（无外部依赖）**：B3-2 不可变产物发布 + 回滚规程入 README（P0-4）；C5 三个自动化测试（P1-2）；Spring Boot 3.4.x 补丁（P1-4）；证书到期告警或换 90 天证书（P1-1）。
 3. **1 周内（可与内测并行）**：C4 三项月度演练补做（P1-3）；B5-3 收口（P1-7）；`PayConfigValidator` 单测（P2）。
-4. **外部依赖到位后（商户号 / 域名 / 证书）**：A1 v3 接入 → 退款闭环 → 1 分钱全链路验收（P0-1）→ A2 资金对账（P0-2）→ A3-4 法务定稿/注销入口/演示数据替换（P0-3）→ 服务器同网段 ≥1000 并发复测（P0-6）→ **评审 v2.1 复核 P0 归零 → 对外灰度**。
+4. **外部依赖到位后（商户号 / 域名 / 证书）**：A1 v3 接入 → 退款闭环 → 1 分钱全链路验收（P0-1）→ A2 资金对账（P0-2）→ A3-4 法务定稿/注销入口/演示数据替换（P0-3）→ 严格同网段独立压测机复测（P0-6 备注；2026-12-22 已完成独立公网直连 ≥1000 并发与 2C4G 口径）→ **评审 v2.1 复核 P0 归零 → 对外灰度**。
 5. **高可用诉求确认后**：B3-3 双实例 + 共享存储 + 备份异地（P1-5 / P2）。
 
 ---
